@@ -9,10 +9,29 @@
 |---|---|---|
 | 22 | SSH, GitHub Actions 배포 | GitHub Actions의 IP는 고정돼 있지 않아 전체 허용이 필요합니다. 비밀번호 로그인은 끄세요. |
 | 8000 | 쿠폰 앱, k6 | 내 IP |
-| 8080 | Zabbix 웹 | 내 IP |
-| 8001, 10050, 10051 | MCP, Zabbix 내부 | 열지 않음 |
+| 8080 | Zabbix 웹 | 외부에 열지 않음. 필요하면 내 IP만 (아래 참고) |
+| 8001 | MCP | 외부에 열지 않음 (SSH 터널) |
+| 10050, 10051 | Zabbix 내부 | 열지 않음 |
 
 앱과 Zabbix 웹은 HTTP입니다. Docker가 여는 포트는 `ufw` 규칙을 우회할 수 있으니 클라우드 방화벽에서 막으세요.
+
+### Zabbix 웹(8080)과 MCP(8001) 접속
+
+두 포트는 전체 인터넷(`0.0.0.0/0`)에 열지 않습니다. 아래 둘 중 하나로 접속합니다.
+
+**방법 A. SSH 터널 (권장).** 방화벽에서 8080, 8001을 열지 않고, 내 PC에서 터널을 엽니다.
+
+```powershell
+ssh -N -L 8080:127.0.0.1:8080 -L 8001:127.0.0.1:8001 SSH_USER@SERVER_IP
+```
+
+터널을 켜 둔 동안 Zabbix 웹은 `http://localhost:8080`, MCP는 `http://localhost:8001/mcp`입니다.
+내 PC에서 8080이나 8001을 이미 쓰고 있으면 `-L 18080:127.0.0.1:8080`처럼 앞 번호를 바꾸세요.
+
+**방법 B. 방화벽에서 내 IP만 허용.** 보안 그룹의 8080 인바운드 소스를 `내_공인_IP/32`로 지정하면
+`http://SERVER_IP:8080`으로 접속합니다. 공인 IP가 바뀌면 규칙도 고쳐야 하고, 비밀번호가 암호화 없이(HTTP) 전송됩니다.
+
+MCP(8001)는 서버의 `127.0.0.1`에만 열려 있어 방법 B로는 접속할 수 없습니다. SSH 터널을 쓰세요.
 
 ## 1. 서버: Docker, git, python3
 
@@ -25,6 +44,10 @@ docker compose version
 ```
 
 ## 2. 서버: 저장소 clone (비공개 저장소이므로 deploy key)
+
+> **순서:** deploy key 등록과 3번(Secrets)은 push 전에 할 수 있습니다. `git clone`과 4번은 코드를
+> GitHub에 push한 **뒤에** 하세요. push 직후의 첫 배포 실행은 서버에 저장소와 `.env`가 없어 실패합니다.
+> 4번까지 마친 뒤 Actions 화면에서 다시 실행하거나 5번을 직접 실행하면 됩니다.
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/github_deploy -N ""
@@ -81,7 +104,10 @@ docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.y
 
 ## 6. Zabbix 설정
 
-1. `http://SERVER_IP:8080`에 기본 계정 `Admin` / `zabbix`로 로그인하고 **바로 비밀번호를 바꿉니다.**
+1. **첫 로그인 후 바로 Admin 비밀번호를 바꿉니다.** 0번의 방법으로 Zabbix 웹에 접속해
+   (터널이면 `http://localhost:8080`) 기본 계정 `Admin` / `zabbix`로 로그인한 뒤,
+   왼쪽 메뉴 User settings → Profile → **Change password**에서 바꿉니다.
+   기본 비밀번호는 공개돼 있으므로, 바꾸기 전에는 8080을 누구에게도 열지 마세요.
 2. 설정 스크립트를 실행합니다. 사용자 이름과 새 비밀번호를 묻습니다.
    (`.env.zabbix`의 `ZABBIX_API_TOKEN`에 Super admin 토큰을 넣으면 묻지 않습니다.)
 
