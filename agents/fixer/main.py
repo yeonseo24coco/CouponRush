@@ -17,12 +17,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from agents.common import protocol
+from agents.common import protocol, schemas
+from agents.common.redact import clean_line
 from agents.common.a2a_log import A2ALog
 from agents.common.config import LLMConfig, build_env, llm_config, setting
 from agents.common.guard import Action, ConversationGuard, GuardConfig, human_approval, poll_config
 from agents.common.llm import LLM
-from agents.fixer import git_ops
+from agents.fixer import git_ops, secret_scan
 from agents.fixer.a2a_client import Reply, WatcherClient
 from agents.fixer.agent import format_watcher_answer, run_fix
 from agents.fixer.tools import Workspace
@@ -46,6 +47,9 @@ class FixerSettings:
     log_path: str
     guard_config: GuardConfig
     max_questions: int = 3  # 시도당 ask_watcher 횟수. 0이면 Watcher에게 묻지 않는다
+    max_diff_lines: int = git_ops.DEFAULT_MAX_DIFF_LINES  # 바뀐 줄 수(추가+삭제)가 이보다 많으면 중단
+    run_tests: bool = True  # 승인을 묻기 전에 앱 단위 테스트(tests/app)를 통과해야 한다
+    test_timeout_s: float = 300.0
 
     @classmethod
     def from_env(cls, env, llm_cfg: LLMConfig) -> "FixerSettings":
@@ -64,6 +68,8 @@ class FixerSettings:
             poll_s=float(setting(env, "FIXER", "POLL_S", "30")),
             max_attempts=int(setting(env, "FIXER", "MAX_ATTEMPTS", "2")),
             max_questions=max(0, int(setting(env, "FIXER", "MAX_QUESTIONS", "3"))),
+            max_diff_lines=max(1, int(setting(env, "FIXER", "MAX_DIFF_LINES", str(git_ops.DEFAULT_MAX_DIFF_LINES)))),
+            test_timeout_s=float(setting(env, "FIXER", "TEST_TIMEOUT_S", "300")),
             log_path=setting(env, "FIXER", "LOG_PATH", "logs/a2a.jsonl"),
             guard_config=GuardConfig.from_env(env, token_budget=llm_cfg.token_budget, task_timeout_s=float(env.get("GUARD_TASK_TIMEOUT_S") or 1800)),
         )
@@ -98,9 +104,21 @@ class Fixer:
         self.ask, self.say, self.sleep, self.clone = ask, say, sleep, clone
         self.environ = os.environ if environ is None else environ
         self.seen: list[str] = []
+        self._rejected: set[int] = set()  # 이미 거부한 메시지(같은 것이 반복돼도 한 번만 알린다)
         self.poll_guard = ConversationGuard(
             poll_config(settings.guard_config), "poll", environ=self.environ, log=log.guard_logger()
         )
+
+    # ---- 스키마 검사 ----------------------------------------------------------------------------
+
+    def _reject(self, what: str, errors: list[str], text: str) -> None:
+        """스키마에 맞지 않는 메시지를 거부한 사실을 화면과 로그에 남긴다. 메시지 내용은 모델에게 넘기지 않는다."""
+        fingerprint = hash(text)
+        if fingerprint in self._rejected:
+            return
+        self._rejected.add(fingerprint)
+        self.log.write({"event": "schema_rejected", "side": "in", "what": what, "errors": [clean_line(e, 200) for e in errors]})
+        self.say(f"[Fixer] Watcher의 {what}을(를) 거부했습니다 (형식이 맞지 않음): {clean_line(errors[0], 160)}")
 
     # ---- 사람 확인 -----------------------------------------------------------------
 
@@ -116,7 +134,8 @@ class Fixer:
 
     # ---- 메시지 보내고 받기 (guard 적용) -------------------------------------------------
 
-    async def _send(self, guard: ConversationGuard, context_id: str, text: str) -> Reply:
+    async def _send(self, guard: ConversationGuard, context_id: str, text: str, expect: tuple[str, ...] = ()) -> Reply:
+        """메시지를 보내고 답을 받는다. 답은 expect(또는 ack) 종류이고 스키마에 맞아야 하며, 아니면 대화를 중단한다."""
         for _ in range(8):
             decision = guard.before_send(text)
             if decision.action == Action.ALLOW:
@@ -132,6 +151,10 @@ class Fixer:
 
         reply = await self.watcher.send(text, context_id)
         guard.after_send(text)
+        _, errors = schemas.check(reply.text, (*expect, "ack"))
+        if errors:
+            self._reject("답", errors, reply.text)
+            raise ConversationStopped(f"schema_rejected: {errors[0][:120]}")
         for _ in range(3):
             decision = guard.on_receive(reply.text)
             if decision.action == Action.OWNER_CHECK:
@@ -172,9 +195,12 @@ class Fixer:
 
         reply = await self.watcher.send(protocol.encode("poll", seen=list(self.seen)), kind="poll")
         self.poll_guard.after_send("poll")
-        message = reply.message
-        if not reply.ok or message is None:
-            self.say(f"[Fixer] 폴링 응답 이상: {reply.state} {reply.text[:120]}")
+        if not reply.ok:
+            self.say(f"[Fixer] 폴링 응답 이상: {reply.state} {clean_line(reply.text, 120)}")
+            return False
+        message, errors = schemas.check(reply.text, ("incident_report", "no_incident", "ack"))
+        if errors:  # 형식이 맞지 않는 보고서는 분석하지 않고 저장소도 받지 않는다
+            self._reject("장애 보고서 또는 응답", errors, reply.text)
             return False
         if message["type"] != "incident_report":
             return False
@@ -208,28 +234,35 @@ class Fixer:
             self.clone(self.s.repo_url, workdir, self.s.base_branch)
             git_ops.create_branch(workdir, branch)
 
+            workspace = Workspace(workdir)
             fix = await run_fix(
-                report, Workspace(workdir), self.make_llm(guard), feedback,
+                report, workspace, self.make_llm(guard), feedback,
                 ask_watcher=self._asker(guard, context_id, key), max_questions=self.s.max_questions,
+                max_diff_lines=self.s.max_diff_lines,
+                run_tests=(lambda: workspace.run_tests(self.s.test_timeout_s)) if self.s.run_tests else None,
             )
             self.say(f"[Fixer] 분석 종료: 도구 호출 {fix.rounds}라운드, 토큰 {guard.tokens_used}/{self.s.guard_config.token_budget}")
             if not fix.usable:
                 self.say(f"[Fixer] 쓸 수 있는 수정을 만들지 못했습니다 ({fix.stopped_reason}).")
                 raise ConversationStopped(fix.stopped_reason or "no_fix")
-            bad = git_ops.disallowed_changes(fix.files)
-            if bad:
-                raise ConversationStopped(f"changes outside {git_ops.ALLOWED_CHANGE_PREFIX}: {', '.join(bad)}")
+            message = f"fix: {fix.change_summary.splitlines()[0][:70]}\n\n원인: {fix.root_cause[:500]}\n\nFixer Agent가 만들고 사람이 승인했습니다."
+            self._gate_before_approval(workspace, fix, message)
 
             self._show_fix(fix)
+            config_files = git_ops.config_file_changes(fix.files)
+            if config_files and not self.approve(
+                f"의존성 또는 배포 설정 파일({', '.join(config_files)}) 변경이 들어 있습니다. 앱 코드 변경과 별도로 승인해야 합니다. 이 변경을 승인할까요?"
+            ):
+                raise ConversationStopped("config_change_declined")
             if not self.approve(f"{branch} 브랜치로 push할까요? (main에는 push하지 않습니다)"):
                 raise ConversationStopped("push_declined")
-            git_ops.commit(workdir, f"fix: {fix.change_summary.splitlines()[0][:70]}\n\n원인: {fix.root_cause[:500]}\n\nFixer Agent가 만들고 사람이 승인했습니다.")
+            git_ops.commit(workdir, message)
             git_ops.push(workdir, branch)
             self.say(f"[Fixer] push 완료. 아래 주소에서 PR을 만드세요 (merge는 직접 하세요):\n  {git_ops.compare_url(self.s.repo_url, self.s.base_branch, branch)}")
 
             ack = await self._send(guard, context_id, protocol.encode(
-                "fix_proposal", incident_id=key, branch=branch, root_cause=fix.root_cause,
-                change_summary=fix.change_summary, files=fix.files))
+                "fix_proposal", incident_id=key, branch=branch, root_cause=fix.root_cause[:2000],
+                change_summary=fix.change_summary[:2000], files=fix.files[:50]))
             self.say(f"[Fixer] Watcher 응답: {ack.text[:200]}")
 
             result = await self._verify_loop(guard, context_id, key, branch)
@@ -242,13 +275,52 @@ class Fixer:
                 raise ConversationStopped("not_resolved")
             feedback = {k: result.get(k) for k in ("verdict", "checks", "metrics", "notes")} if result else None
 
+    def _gate_before_approval(self, workspace: Workspace, fix, commit_message: str) -> None:
+        """사람에게 승인을 묻기 전의 마지막 검사. 하나라도 걸리면 승인을 묻지 않고 대화를 중단한다.
+
+        run_fix 안에서도 같은 검사를 하지만, 여기서 독립적으로 한 번 더 한다. 이 검사들은 모델이 아니라
+        우리 코드가 직접 하므로, 모델이 어떤 경로로 변경을 만들었든 push 전에 반드시 지나가야 한다.
+        """
+        files = git_ops.changed_files(workspace.root)
+        diff = git_ops.diff(workspace.root)
+
+        def stop(reason: str, detail: str) -> None:
+            self.say(f"[Fixer] 승인을 묻지 않고 중단합니다 — {reason}: {detail}")
+            self.log.write({"event": "gate_blocked", "reason": reason, "detail": clean_line(detail, 300)})
+            raise ConversationStopped(reason)
+
+        bad = git_ops.disallowed_changes(files)
+        if bad:
+            stop("forbidden_files", ", ".join(bad))
+        if git_ops.diff_has_symlink(diff):
+            stop("symlink_in_diff", "the change adds or modifies a symbolic link")
+        lines = git_ops.changed_line_count(diff)
+        if lines > self.s.max_diff_lines:
+            stop("diff_too_large", f"{lines} changed lines (limit {self.s.max_diff_lines})")
+        findings = (
+            secret_scan.scan_diff(diff)
+            + secret_scan.scan_text(fix.root_cause, "root_cause")
+            + secret_scan.scan_text(fix.change_summary, "change_summary")
+            + secret_scan.scan_text(commit_message, "commit_message")
+        )
+        if findings:
+            stop("secret_in_diff", secret_scan.describe(findings))
+        if self.s.run_tests:
+            outcome = workspace.run_tests(self.s.test_timeout_s)
+            if not outcome.passed:
+                stop("tests_failed", clean_line(outcome.output.replace("\n", " | "), 300))
+            # 시험을 돌리는 동안 허용되지 않은 파일(특히 tests/)이 바뀌지 않았는지 다시 본다.
+            bad_after = git_ops.disallowed_changes(git_ops.changed_files(workspace.root))
+            if bad_after:
+                stop("forbidden_files", ", ".join(bad_after))
+
     def _asker(self, guard: ConversationGuard, context_id: str, key: str):
         """수정 루프에서 ask_watcher 도구가 부르는 함수. 질문과 답은 모두 guard와 A2A 로그를 거친다."""
 
         async def ask(question: str) -> str:
             self.say(f"[Fixer → Watcher] 질문: {question}")
             try:
-                reply = await self._send(guard, context_id, protocol.encode("question", incident_id=key, question=question))
+                reply = await self._send(guard, context_id, protocol.encode("question", incident_id=key, question=question), expect=("answer",))
             except ConversationStopped as stopped:
                 self.say(f"[Fixer] Watcher에게 더 물을 수 없습니다: {stopped}")
                 return f"error: cannot ask the Watcher now ({stopped})"
@@ -269,7 +341,7 @@ class Fixer:
             fields = {"incident_id": key, "branch": branch}
             if previous:
                 fields["previous_result"] = previous  # 같은 요청의 반복으로 오해되지 않게 이전 결과를 함께 보낸다
-            reply = await self._send(guard, context_id, protocol.encode("verify_request", **fields))
+            reply = await self._send(guard, context_id, protocol.encode("verify_request", **fields), expect=("verify_result",))
             result = reply.message or {}
             self._show_verdict(result)
             if result.get("verdict") != "inconclusive":

@@ -239,3 +239,55 @@ Reset-Coupon
 | MCP | 도구 4개 정상, `Host` 헤더가 다르면 421, MCP 토큰의 쓰기 호출은 거부됨 |
 
 **확인하지 못한 것:** 실제 Linux 서버에서의 동작(`DOCKER_GID`, 메모리 여유), GitHub Actions 배포, SSH 터널을 통한 MCP 접속.
+
+## 9. main 브랜치 보호 (GitHub)
+
+`main`에 push하면 서버에 바로 배포됩니다. 사람이 확인하지 않은 변경이 `main`에 들어가면 그대로 운영에 반영된다는 뜻입니다.
+Fixer는 **코드가** `fixer/` 브랜치에만 push하도록 막고 있지만(`agents/fixer/git_ops.py`), Fixer는 내 PC의 git 로그인을 그대로 씁니다.
+그 로그인은 `main`에도 쓸 수 있습니다. 그래서 GitHub가 같은 규칙을 한 번 더 강제하게 하는 것이 두 번째 방어선입니다.
+
+### 먼저 확인: 내 저장소에서 쓸 수 있는가
+
+GitHub 공식 문서([About protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches),
+[About rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets))에 따르면 보호 브랜치와 룰셋은 이렇습니다.
+
+| 저장소 | 사용 가능한 플랜 |
+|---|---|
+| 공개 | GitHub Free 포함 모든 플랜 |
+| **비공개** | **GitHub Pro, Team, Enterprise** |
+
+**이 저장소는 비공개이므로, GitHub Free 개인 계정이면 아래 규칙을 만들 수 없습니다.** 확인 방법: 저장소 Settings → Branches에서
+"Add classic branch protection rule"을 누를 수 있고 저장되는지 보세요. 안 되면 맨 아래 "대안"으로 가세요.
+
+### 설정 방법
+
+1. 저장소 페이지 → **Settings** → 왼쪽 "Code, planning, and automation" → **Branches**
+2. "Branch protection rules" 아래 **Add classic branch protection rule**
+3. **Branch name pattern**에 `main`
+4. 아래 항목을 고릅니다.
+
+| 항목 | 설정 | 이유 |
+|---|---|---|
+| Require a pull request before merging | 켬 | `main`에 직접 push하지 못하고 PR로만 들어가게 함 |
+| (그 아래) Require approvals | 혼자 쓰는 저장소면 **끔** | 켜면 보통 PR 작성자는 자기 PR을 승인할 수 없어 merge가 막힙니다 (GitHub의 일반적인 동작, 위 문서에서 직접 확인한 것은 아님). 여럿이 쓰면 1명으로 켜세요 |
+| Do not allow bypassing the above settings | 켬 | 문서에 따르면 규칙은 기본적으로 관리자 권한이 있는 사람에게는 적용되지 않습니다. 저장소 주인인 내 계정이 우회하지 못하게 합니다 |
+| Allow force pushes | **끔** (기본값) | 기록을 덮어쓰는 push 차단 |
+| Allow deletions | **끔** (기본값) | `main` 삭제 차단 |
+| Require status checks before merging | 지금은 고를 항목이 없음 | 시험(pytest)을 돌리는 workflow가 아직 없습니다. 만들면 그 이름을 골라 켜세요 |
+
+5. **Create** (또는 Save changes)
+
+### 설정 뒤 확인
+
+- 내 PC에서 `main`에 직접 push해 보세요. 거부되어야 합니다 (거부 메시지의 정확한 문구는 확인하지 못했습니다).
+- `fixer/` 브랜치를 push하고 GitHub에서 PR을 만들어 merge하는 것은 됩니다. 이것이 의도한 흐름입니다.
+- merge하면 Actions의 `deploy`가 돌아 서버에 배포됩니다.
+
+### 대안: 규칙을 만들 수 없을 때 (무료 + 비공개)
+
+- **GitHub Pro로 올립니다.** 가장 간단합니다.
+- 저장소를 공개로 바꾸는 것은 권하지 않습니다 (서버 구성과 운영 절차가 드러납니다).
+- 절차로 막습니다. `.github/workflows/deploy.yml`에서 `on: push`를 빼고 `workflow_dispatch`(수동 실행)만 남기면,
+  무엇이 `main`에 들어가도 내가 Actions에서 실행 버튼을 누르기 전에는 배포되지 않습니다. 대신 자동 배포는 포기합니다. **지금은 바꾸지 않았습니다.**
+- 어느 경우든 지켜지는 것: Fixer의 코드가 `fixer/` 브랜치 외에는 push하지 않고(시험으로 확인), 강제 push를 하지 않으며,
+  PR을 만들고 merge하는 것은 항상 사람이 합니다.

@@ -229,7 +229,7 @@ def test_build_report_stops_after_the_tool_round_limit():
 TOKEN = "test-token-123456"
 
 
-def build_app(tmp_path, mcp=None, tracker=None, logs=None, narrator_replies=None, **guard_overrides):
+def build_app(tmp_path, mcp=None, tracker=None, logs=None, narrator_replies=None, validate_outgoing=True, **guard_overrides):
     settings = Settings(
         mcp_url="x", logs_mcp_url="y", token=TOKEN, public_url="http://watcher.test/a2a/", port=9100, poll_s=30, settle_s=0,
         expected_total=100, owner_wait_s=1, approve_file=str(tmp_path / "APPROVE"), log_path=str(tmp_path / "a2a.jsonl"),
@@ -245,8 +245,15 @@ def build_app(tmp_path, mcp=None, tracker=None, logs=None, narrator_replies=None
 
     deps = WatcherDeps(mcp=mcp or FakeMCP([stats(100, 0, 0, "2099-01-01T00:00:00+00:00")]), tracker=tracker, log=log,
                        guard_config=guard_config, make_llm=lambda guard: narrator, expected_total=100,
-                       approve_file=settings.approve_file, owner_wait_s=1, environ={}, sleep=no_sleep, verify_wait_s=0, logs_mcp=logs)
+                       approve_file=settings.approve_file, owner_wait_s=1, environ={}, sleep=no_sleep, verify_wait_s=0, logs_mcp=logs, validate_outgoing=validate_outgoing)
     return create_app(settings, deps, run_monitor=False), settings, tracker
+
+
+def proposal(branch="fixer/a", incident_id="inc-1#1", **overrides):
+    """스키마에 맞는 fix_proposal 메시지."""
+    fields = {"incident_id": incident_id, "branch": branch, "root_cause": f"원인 설명입니다 ({branch})",
+              "change_summary": f"변경 요약입니다 ({branch})", "files": ["app/main.py"], **overrides}
+    return protocol.encode("fix_proposal", **fields)
 
 
 class Fixer:
@@ -337,7 +344,7 @@ def test_full_conversation_fix_proposal_then_verify_then_end(tmp_path):
     async def go():
         async with Fixer(app, settings) as fixer:
             report = (await fixer.say(protocol.encode("poll", seen=[])))[1]
-            ack = await fixer.say(protocol.encode("fix_proposal", incident_id=report["incident_id"], branch="fixer/abc", summary="변경 요약"))
+            ack = await fixer.say(proposal("fixer/abc", incident_id=report["incident_id"]))
             verdict = await fixer.say(protocol.encode("verify_request", incident_id=report["incident_id"]))
             closing = await fixer.say("모두 확인했습니다 [END]")
             return ack, verdict, closing
@@ -381,8 +388,8 @@ def test_conversation_stops_at_the_turn_limit(tmp_path):
     async def go():
         async with Fixer(app, settings) as fixer:
             await fixer.say(protocol.encode("poll", seen=[]))  # 턴 1 (보고)
-            first = await fixer.say(protocol.encode("fix_proposal", branch="a"))  # 받음 2, 응답 3
-            second = await fixer.say(protocol.encode("fix_proposal", branch="b"))
+            first = await fixer.say(proposal("fixer/a"))  # 받음 2, 응답 3
+            second = await fixer.say(proposal("fixer/b"))
             return first, second
 
     first, second = run(go())
@@ -397,7 +404,7 @@ def test_owner_check_waits_for_the_approve_file(tmp_path):
     async def go():
         async with Fixer(app, settings) as fixer:
             await fixer.say(protocol.encode("poll", seen=[]))  # 턴 1
-            first = await fixer.say(protocol.encode("fix_proposal", branch="a"))  # 턴 2 받음 -> 확인 대기 -> 승인
+            first = await fixer.say(proposal("fixer/a"))  # 턴 2 받음 -> 확인 대기 -> 승인
             return first
 
     state, reply = run(go())
@@ -413,7 +420,7 @@ def test_owner_check_without_approval_stops(tmp_path):
     async def go():
         async with Fixer(app, settings) as fixer:
             await fixer.say(protocol.encode("poll", seen=[]))
-            return await fixer.say(protocol.encode("fix_proposal", branch="a"))
+            return await fixer.say(proposal("fixer/a"))
 
     state, reply = run(go())
     assert state == "TASK_STATE_FAILED" and reply["stopped"] == "owner_declined"
@@ -426,7 +433,7 @@ def test_stop_file_halts_the_conversation(tmp_path):
         async with Fixer(app, settings) as fixer:
             await fixer.say(protocol.encode("poll", seen=[]))
             (tmp_path / "STOP").write_text("")
-            return await fixer.say(protocol.encode("fix_proposal", branch="a"))
+            return await fixer.say(proposal("fixer/a"))
 
     state, reply = run(go())
     assert state == "TASK_STATE_FAILED" and reply["stopped"] == "emergency_stop"
@@ -449,7 +456,7 @@ def test_every_message_is_logged_with_secrets_masked(tmp_path):
     async def go():
         async with Fixer(app, settings) as fixer:
             await fixer.say(protocol.encode("poll", seen=[]))
-            await fixer.say(protocol.encode("fix_proposal", branch="a", note="token=abcdef1234567890abcdef"))
+            await fixer.say(proposal("fixer/a", root_cause="token=abcdef1234567890abcdef 가 로그에 보입니다"))
 
     run(go())
     lines = [json.loads(x) for x in (tmp_path / "a2a.jsonl").read_text(encoding="utf-8").splitlines()]

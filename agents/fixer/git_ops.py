@@ -8,6 +8,10 @@ from pathlib import Path
 BRANCH_PREFIX = "fixer/"
 BRANCH_PATTERN = re.compile(r"^fixer/[a-z0-9][a-z0-9._-]{0,80}$")
 ALLOWED_CHANGE_PREFIX = "app/"
+# 의존성과 배포 설정: 바꿀 수는 있지만 사람의 별도 승인이 필요하다 (tools.py의 APPROVAL_FILES와 같다)
+APPROVAL_FILES = ("requirements.txt", "Dockerfile", "docker-compose.yml")
+CONFIG_FILE = re.compile(r"^(requirements[^/]*\.txt|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml)$")
+DEFAULT_MAX_DIFF_LINES = 200
 AUTHOR = ("Fixer Agent", "fixer-agent@localhost")
 
 
@@ -51,7 +55,42 @@ def changed_files(cwd: str | Path) -> list[str]:
 
 
 def disallowed_changes(files: list[str]) -> list[str]:
-    return [f for f in files if not f.startswith(ALLOWED_CHANGE_PREFIX)]
+    """바꿀 수 없는 파일. app/ 와 별도 승인 파일 외에는 모두 해당한다 (tests/ agents/ .github/ docs/ scripts/ .env* 포함)."""
+    return [f for f in files if not (f.startswith(ALLOWED_CHANGE_PREFIX) or f in APPROVAL_FILES)]
+
+
+def config_file_changes(files: list[str]) -> list[str]:
+    """사람의 별도 승인이 필요한 변경: 의존성(requirements), Dockerfile, compose 파일."""
+    return [f for f in files if "/" not in f and CONFIG_FILE.match(f)]
+
+
+def changed_line_count(diff: str) -> int:
+    """diff에서 실제로 바뀐 줄 수 (추가된 줄 + 지운 줄). 파일 머리글과 앞뒤 문맥은 세지 않는다."""
+    return sum(1 for line in diff.splitlines() if line[:1] in "+-" and not line.startswith(("+++", "---")))
+
+
+SYMLINK_MODE = re.compile(r"^(?:new file mode|deleted file mode|old mode|new mode) 120000\b", re.MULTILINE)
+
+
+def diff_has_symlink(diff: str) -> bool:
+    """diff가 심볼릭 링크(파일 모드 120000)를 만들거나 바꾸는가."""
+    return bool(SYMLINK_MODE.search(diff))
+
+
+def iter_added_lines(diff: str):
+    """diff의 추가된 줄을 (파일, 줄 번호, 내용)으로 돌려준다."""
+    file, number = "?", 0
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            file = line[4:].removeprefix("b/")
+        elif line.startswith("@@"):
+            match = re.search(r"\+(\d+)", line)
+            number = int(match.group(1)) - 1 if match else 0
+        elif line.startswith("+") and not line.startswith("+++"):
+            number += 1
+            yield file, number, line[1:]
+        elif not line.startswith("-") and not line.startswith("\\"):
+            number += 1
 
 
 def commit(cwd: str | Path, message: str) -> str:

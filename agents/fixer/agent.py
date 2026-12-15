@@ -5,9 +5,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from agents.common.llm import LLM, LLMStopped
-from agents.fixer import git_ops
+from agents.fixer import git_ops, secret_scan
 from agents.fixer.prompts import FIX_SYSTEM, fix_user_message
-from agents.fixer.tools import TOOL_SPECS, Workspace
+from agents.fixer.tools import TOOL_SPECS, TestResult, Workspace
 
 MAX_ROUNDS = 40
 MAX_TOOL_RESULT_CHARS = 12_000
@@ -28,6 +28,7 @@ class FixResult:
     files: list[str] = field(default_factory=list)
     diff: str = ""
     rounds: int = 0
+    diff_lines: int = 0  # 바뀐 줄 수 (추가 + 삭제)
     questions_asked: int = 0
     stopped_reason: str | None = None  # 끝내지 못한 이유 (예산 초과, 변경 없음 등)
 
@@ -56,6 +57,40 @@ def format_watcher_answer(answer: dict) -> str:
     return "\n".join(out)[:MAX_ANSWER_CHARS]
 
 
+def finish_blocker(
+    workspace: Workspace,
+    root_cause: str,
+    change_summary: str,
+    max_diff_lines: int,
+    run_tests: Callable[[], TestResult] | None,
+) -> str | None:
+    """finish를 받아들이면 안 되는 이유. 없으면 None.
+
+    모델이 finish를 부를 때마다 확인하므로, 모델은 이유를 보고 고쳐서 다시 시도할 수 있다.
+    같은 검사를 main.py가 승인을 묻기 직전에 다시 한다 (모델이 거치지 않은 경로를 막기 위해).
+    """
+    files = git_ops.changed_files(workspace.root)
+    if not files:
+        return None  # 변경이 없는 경우는 run_fix가 no_changes로 처리한다
+    diff = git_ops.diff(workspace.root)
+    bad = git_ops.disallowed_changes(files)
+    if bad:
+        return f"the change touches files you may not change: {', '.join(bad)}"
+    if git_ops.diff_has_symlink(diff):
+        return "the change adds or modifies a symbolic link"
+    lines = git_ops.changed_line_count(diff)
+    if lines > max_diff_lines:
+        return f"the change is {lines} changed lines but the limit is {max_diff_lines}. Make a smaller change."
+    findings = secret_scan.scan_diff(diff) + secret_scan.scan_text(root_cause, "root_cause") + secret_scan.scan_text(change_summary, "change_summary")
+    if findings:
+        return f"the change contains what looks like secret values: {secret_scan.describe(findings)}. Never write secrets into code."
+    if run_tests is not None:
+        outcome = run_tests()
+        if not outcome.passed:
+            return outcome.output
+    return None
+
+
 async def run_fix(
     report: dict,
     workspace: Workspace,
@@ -64,6 +99,8 @@ async def run_fix(
     max_rounds: int = MAX_ROUNDS,
     ask_watcher: Callable[[str], Awaitable[str]] | None = None,
     max_questions: int = MAX_QUESTIONS,
+    max_diff_lines: int = git_ops.DEFAULT_MAX_DIFF_LINES,
+    run_tests: Callable[[], TestResult] | None = None,
 ) -> FixResult:
     result = FixResult()
     messages: list[dict] = [
@@ -108,9 +145,12 @@ async def run_fix(
             elif call.name == "finish":
                 root_cause = str(call.arguments.get("root_cause") or "").strip()
                 summary = str(call.arguments.get("change_summary") or "").strip()
-                if root_cause and summary:
+                blocker = finish_blocker(workspace, root_cause, summary, max_diff_lines, run_tests) if root_cause and summary else None
+                if root_cause and summary and blocker is None:
                     result.finished, result.root_cause, result.change_summary = True, root_cause, summary
                     output = "recorded"
+                elif blocker is not None:
+                    output = f"error: cannot finish yet: {blocker}"[:MAX_TOOL_RESULT_CHARS]
                 else:
                     output = "error: root_cause and change_summary are both required"
             else:
@@ -123,6 +163,7 @@ async def run_fix(
 
     result.files = git_ops.changed_files(workspace.root)
     result.diff = git_ops.diff(workspace.root)
+    result.diff_lines = git_ops.changed_line_count(result.diff)
     if result.finished and not result.files and not result.stopped_reason:
         result.stopped_reason = "no_changes"
     if not result.finished and not result.stopped_reason:

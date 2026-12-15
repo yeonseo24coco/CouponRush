@@ -14,7 +14,7 @@ from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
 from a2a.types import TaskState
 
-from agents.common import protocol
+from agents.common import protocol, schemas
 from agents.common.a2a_log import A2ALog
 from agents.common.guard import Action, ConversationGuard, GuardConfig, poll_config
 from agents.common.llm import LLM, LLMStopped
@@ -23,6 +23,7 @@ from agents.watcher.incidents import IncidentTracker
 from agents.watcher.zabbix_mcp import ZabbixMCP
 
 MAX_CONVERSATIONS = 50
+INBOUND_TYPES = frozenset({"poll", "fix_proposal", "verify_request", "question"})  # Fixer가 Watcher에게 보내는 메시지
 
 
 @dataclass
@@ -39,6 +40,7 @@ class WatcherDeps:
     sleep: Callable = asyncio.sleep
     verify_wait_s: float = 25.0
     report_token_budget: int = 300_000
+    validate_outgoing: bool = True  # 내가 보낼 답도 스키마에 맞는지 확인한다 (시험에서만 끈다)
     logs_mcp: ZabbixMCP | None = None  # 로그 조회 MCP (없으면 로그 근거 없이 동작)
 
 
@@ -120,8 +122,11 @@ class WatcherExecutor(AgentExecutor):
             peer="fixer", kind="poll" if is_poll else "message",
         )
 
+        rejection = self._reject_invalid(message, task.context_id)
         try:
-            if is_poll:
+            if rejection is not None:
+                reply, state, kind = rejection, TaskState.TASK_STATE_FAILED, "message"
+            elif is_poll:
                 reply, state, kind = self._handle_poll(message, task.context_id)
             else:
                 reply, state, kind = await self._handle_conversation(message, text, task.context_id)
@@ -131,12 +136,29 @@ class WatcherExecutor(AgentExecutor):
             reply = protocol.encode("ack", error=f"{type(exc).__name__}: {exc}"[:300])
             state, kind = TaskState.TASK_STATE_FAILED, "message"
 
+        if self.deps.validate_outgoing:
+            _, errors = schemas.check(reply)
+            if errors:  # 내 버그로 잘못된 답이 나가는 것을 막는다. 받는 쪽도 어차피 거부한다.
+                self.deps.log.write({"event": "schema_rejected", "side": "out", "context_id": task.context_id, "errors": errors})
+                reply = protocol.encode("ack", error="internal error: the reply did not match the message schema")
+                state, kind = TaskState.TASK_STATE_FAILED, "message"
+
         self.deps.log.record(
             "out", reply, context_id=task.context_id, task_id=task.id, message_id=f"{task.id}:reply",
             peer="fixer", kind=kind, state=TaskState.Name(state),
         )
         await updater.add_artifact(parts=[new_text_part(reply, media_type="text/plain")], name="reply", artifact_id=f"{task.id}:reply")
         await updater.update_status(state, new_text_message(reply if state != TaskState.TASK_STATE_COMPLETED else "done"))
+
+    def _reject_invalid(self, message: dict | None, context_id: str) -> str | None:
+        """Fixer가 보낸 메시지가 스키마에 맞지 않으면 거부하는 답(ack)을 돌려준다. 맞으면 None."""
+        if message is None or message["type"] not in INBOUND_TYPES:
+            return None
+        errors = schemas.validate(message)
+        if not errors:
+            return None
+        self.deps.log.write({"event": "schema_rejected", "side": "in", "context_id": context_id, "errors": errors})
+        return protocol.encode("ack", error=f"invalid {message['type']} message: {errors[0]}"[:300])
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         raise NotImplementedError("cancel is not supported")

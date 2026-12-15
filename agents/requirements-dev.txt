@@ -1,2 +1,4 @@
 -r requirements.txt
+# 앱 단위 시험(tests/app)을 돌리는 데 필요하다: Fixer가 승인 요청 전에 pytest로 확인한다
+-r ../requirements.txt
 pytest>=8

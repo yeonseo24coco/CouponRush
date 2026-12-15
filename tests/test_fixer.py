@@ -98,7 +98,7 @@ def test_search_never_reaches_denied_files(work):
     assert "app/main.py" in ws.call("search", {"pattern": "COUNTER"})
 
 
-@pytest.mark.parametrize("path", ["README.md", "requirements.txt", "Dockerfile", "docs/x.md", "../x.py", ".env", "app"])
+@pytest.mark.parametrize("path", ["README.md", "docs/x.md", "../x.py", ".env", "app"])
 def test_write_is_only_allowed_inside_app(work, path):
     ws = Workspace(work)
     assert ws.call("replace_in_file", {"path": path, "old": "FROM", "new": "X"}).startswith("error:")
@@ -292,7 +292,7 @@ class Human:
         return "n"
 
 
-def setup_fixer(tmp_path, origin, human, *, mcp=None, script=None, guard_overrides=None, watcher_guard=None, logs=None, narrator_replies=None):
+def setup_fixer(tmp_path, origin, human, *, mcp=None, script=None, guard_overrides=None, watcher_guard=None, logs=None, narrator_replies=None, **settings_overrides):
     wdir = tmp_path / "watcher"
     wdir.mkdir()
     app, w_settings, tracker = build_app(
@@ -306,6 +306,7 @@ def setup_fixer(tmp_path, origin, human, *, mcp=None, script=None, guard_overrid
     settings = FixerSettings(
         watcher_url="http://watcher.test", token=TOKEN, repo_url=str(origin), base_branch="main",
         workdir=str(tmp_path / "work"), poll_s=0, max_attempts=2, log_path=str(tmp_path / "fixer-a2a.jsonl"),
+        **{"run_tests": False, **settings_overrides},  # 아래 시험 저장소에는 tests/app이 없다. 시험 관문은 tests/test_guardrails.py가 따로 확인한다
         guard_config=GuardConfig(**{"min_interval_s": 0, "max_per_minute": None, "owner_check_every": None,
                                     "stop_file": str(tmp_path / "STOP"), "token_budget": 500_000, **(guard_overrides or {})}),
     )
@@ -439,21 +440,24 @@ def test_stop_file_ends_the_fixer(tmp_path, origin):
         asyncio.run(go())
 
 
-def test_a_diff_outside_app_is_refused(tmp_path, origin):
-    """도구는 app/ 밖에 쓰지 못하지만, 어떤 이유로든 밖이 바뀌면 push 전에 막는다."""
+def test_a_diff_outside_app_is_refused(tmp_path, origin, monkeypatch):
+    """수정 루프를 마친 뒤에 app/ 밖이 바뀌어도, 승인을 묻기 전의 관문이 독립적으로 막는다."""
+    import agents.fixer.main as fixer_main
+
     script = [
         reply(call("replace_in_file", path="app/main.py", old="COUNTER = 0", new="COUNTER = 1")),
         reply(call("finish", root_cause="x", change_summary="y")),
     ]
     human = Human({"push할까요": "y"})
     fixer, watcher, said, w_settings, _ = setup_fixer(tmp_path, origin, human, script=script)
-    original_clone = fixer.clone
+    real_run_fix = fixer_main.run_fix
 
-    def clone_and_taint(repo, dest, base):
-        original_clone(repo, dest, base)
-        (Path(dest) / "README.md").write_text("tampered\n", encoding="utf-8")
+    async def tainting_run_fix(report, workspace, *args, **kwargs):
+        result = await real_run_fix(report, workspace, *args, **kwargs)
+        (workspace.root / "README.md").write_text("tampered\n", encoding="utf-8")  # 루프가 끝난 뒤의 변조
+        return result
 
-    fixer.clone = clone_and_taint
+    monkeypatch.setattr(fixer_main, "run_fix", tainting_run_fix)
 
     async def go():
         await connect(watcher, w_settings)
@@ -461,5 +465,6 @@ def test_a_diff_outside_app_is_refused(tmp_path, origin):
         await watcher.close()
 
     asyncio.run(go())
-    assert "changes outside app/" in "\n".join(said)
+    assert "forbidden_files" in "\n".join(said) and "README.md" in "\n".join(said)
     assert git(origin, "branch", "--list", "fixer/*").strip() == ""
+    assert not any("push할까요" in q for q in human.asked), "관문에서 걸렸으므로 승인을 묻지도 않는다"
