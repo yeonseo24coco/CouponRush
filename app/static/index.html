@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>선착순 쿠폰</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 360px; margin: 48px auto; padding: 0 16px; text-align: center; }
+    #remaining { font-size: 64px; font-weight: 700; margin: 8px 0; }
+    input, button { font-size: 16px; padding: 10px; width: 100%; box-sizing: border-box; margin-top: 8px; }
+    #message { min-height: 24px; }
+  </style>
+</head>
+<body>
+  <h1 id="name">선착순 쿠폰</h1>
+  <div>남은 수량</div>
+  <div id="remaining">-</div>
+  <input id="userId" placeholder="user_id" maxlength="100">
+  <button id="issue">쿠폰 발급</button>
+  <p id="message"></p>
+
+  <script>
+    const EVENT_ID = 1;
+    const $ = (id) => document.getElementById(id);
+    const MESSAGES = {
+      SOLD_OUT: "매진됐습니다.",
+      ALREADY_ISSUED: "이미 발급받은 사용자입니다.",
+      NOT_OPEN_YET: "아직 오픈 전입니다.",
+      DB_POOL_EXHAUSTED: "접속이 몰려 처리하지 못했습니다.",
+    };
+
+    $("userId").value = "user-" + Math.random().toString(36).slice(2, 8);
+
+    async function refresh() {
+      try {
+        const res = await fetch(`/api/events/${EVENT_ID}`);
+        if (!res.ok) return;
+        const event = await res.json();
+        $("name").textContent = event.name;
+        $("remaining").textContent = event.remaining_quantity;
+      } catch (e) {
+        $("remaining").textContent = "-";
+      }
+    }
+
+    $("issue").addEventListener("click", async () => {
+      const userId = $("userId").value.trim();
+      if (!userId) { $("message").textContent = "user_id를 입력하세요."; return; }
+      try {
+        const res = await fetch(`/api/events/${EVENT_ID}/issue`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: userId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        $("message").textContent = res.ok
+          ? `발급 완료 (쿠폰 번호 ${data.coupon_id})`
+          : MESSAGES[data.detail] || `발급 실패 (${res.status})`;
+      } catch (e) {
+        $("message").textContent = "서버에 연결할 수 없습니다.";
+      }
+      refresh();
+    });
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

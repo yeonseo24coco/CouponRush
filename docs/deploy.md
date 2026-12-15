@@ -1,0 +1,212 @@
+# 배포, Zabbix, MCP
+
+서버는 Ubuntu 1대(4 vCPU, 8GB)를 가정합니다. `SERVER_IP`, `SSH_USER`는 실제 값으로 바꾸세요.
+비밀 값(키, 토큰, 비밀번호)은 채팅이나 git에 넣지 마세요.
+
+## 0. 방화벽 (클라우드 콘솔의 보안 그룹)
+
+| 포트 | 용도 | 허용 대상 |
+|---|---|---|
+| 22 | SSH, GitHub Actions 배포 | GitHub Actions의 IP는 고정돼 있지 않아 전체 허용이 필요합니다. 비밀번호 로그인은 끄세요. |
+| 8000 | 쿠폰 앱, k6 | 내 IP |
+| 8080 | Zabbix 웹 | 내 IP |
+| 8001, 10050, 10051 | MCP, Zabbix 내부 | 열지 않음 |
+
+앱과 Zabbix 웹은 HTTP입니다. Docker가 여는 포트는 `ufw` 규칙을 우회할 수 있으니 클라우드 방화벽에서 막으세요.
+
+## 1. 서버: Docker, git, python3
+
+[Docker 공식 설치 문서](https://docs.docker.com/engine/install/ubuntu/)대로 Docker Engine과 compose 플러그인을 설치한 뒤:
+
+```bash
+sudo apt-get install -y git python3 openssl
+sudo usermod -aG docker "$USER"   # 다시 로그인해야 적용됩니다
+docker compose version
+```
+
+## 2. 서버: 저장소 clone (비공개 저장소이므로 deploy key)
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/github_deploy -N ""
+cat ~/.ssh/github_deploy.pub
+```
+
+출력된 공개 키를 GitHub 저장소 → Settings → Deploy keys에 **읽기 전용**으로 등록합니다.
+
+```bash
+printf 'Host github.com\n  IdentityFile ~/.ssh/github_deploy\n  IdentitiesOnly yes\n' >> ~/.ssh/config
+git clone git@github.com:yeonseo24coco/CouponRush.git ~/CouponRush
+```
+
+## 3. GitHub Actions용 SSH 키와 Secrets
+
+내 PC(PowerShell)에서 배포 전용 키를 만듭니다. passphrase는 비워 둡니다(Enter 두 번).
+
+```powershell
+ssh-keygen -t ed25519 -f "$HOME\.ssh\couponrush_actions"
+```
+
+`couponrush_actions.pub` 내용을 서버의 `~/.ssh/authorized_keys`에 한 줄로 추가한 뒤,
+GitHub 저장소 → Settings → Secrets and variables → Actions에 등록합니다.
+
+| Secret | 값 |
+|---|---|
+| `SSH_PRIVATE_KEY` | `couponrush_actions` 파일 전체 |
+| `SSH_HOST` | 서버 IP 또는 도메인 |
+| `SSH_USER` | 서버 사용자 |
+| `SSH_KNOWN_HOSTS` (선택) | `ssh-keyscan SERVER_IP` 출력. 없으면 배포 때마다 키를 새로 받아 믿습니다. |
+
+## 4. 서버: 설정 파일
+
+```bash
+cd ~/CouponRush
+cp .env.example .env
+cp .env.zabbix.example .env.zabbix
+chmod 600 .env .env.zabbix
+sed -i "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 16)/; s/^ADMIN_TOKEN=$/ADMIN_TOKEN=$(openssl rand -hex 24)/" .env
+sed -i "s/^ZBX_DB_PASSWORD=$/ZBX_DB_PASSWORD=$(openssl rand -hex 16)/; s/^PG_MONITOR_PASSWORD=$/PG_MONITOR_PASSWORD=$(openssl rand -hex 16)/" .env.zabbix
+sed -i "s/^DOCKER_GID=.*/DOCKER_GID=$(stat -c %g /var/run/docker.sock)/" .env.zabbix
+```
+
+## 5. 서버: 실행
+
+```bash
+docker compose up -d --build
+bash scripts/create_monitor_user.sh
+docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.yml up -d --build
+docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.yml logs -f zabbix-server
+```
+
+처음에는 Zabbix DB를 만드는 데 몇 분 걸립니다. 로그에 `server #0 started`가 보이면 Ctrl+C로 빠져나옵니다.
+
+## 6. Zabbix 설정
+
+1. `http://SERVER_IP:8080`에 기본 계정 `Admin` / `zabbix`로 로그인하고 **바로 비밀번호를 바꿉니다.**
+2. 설정 스크립트를 실행합니다. 사용자 이름과 새 비밀번호를 묻습니다.
+   (`.env.zabbix`의 `ZABBIX_API_TOKEN`에 Super admin 토큰을 넣으면 묻지 않습니다.)
+
+```bash
+python3 scripts/zabbix_setup.py --create-mcp-token
+docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.yml up -d
+```
+
+스크립트가 만드는 것:
+
+- 호스트 `coupon-server` (Linux by Zabbix agent, Docker by Zabbix agent 2)
+- `coupon.stats`를 10초마다 한 번 받아 `coupon.issued_count` 등 5개 dependent item으로 분리
+- `web.page.perf[...]` (health 응답 시간), `coupon.pg.connections`
+- secret 매크로 `{$COUPON.ADMIN_TOKEN}`, `{$PG.PASSWORD}`
+- MCP용 읽기 전용 사용자 `mcp-reader`와 토큰 (`.env.zabbix`의 `MCP_ZABBIX_TOKEN`)
+
+| Trigger | 조건 | 심각도 |
+|---|---|---|
+| Coupon over-issued | `over_issued = 1` | High |
+| Duplicate coupons issued | `duplicate_users > 0` | High |
+| Issue API average response is slow | `avg_response_ms_1m > {$COUPON.AVG_MS.WARN}` (2000) | Warning |
+| CPU 5m average is high | CPU 5분 평균 `>= {$CPU.AVG5M.WARN}` (90) | Warning |
+
+`Zabbix server`라는 기본 호스트의 agent 경고는 이 구성과 무관하므로 그 호스트를 비활성화해도 됩니다.
+컨테이너 안의 agent2라서 파일시스템, 네트워크 지표는 호스트 값이 아닙니다. CPU와 메모리는 호스트 값입니다.
+
+## 7. MCP 연결 (내 PC)
+
+MCP 서버는 서버의 `127.0.0.1:8001`에만 열려 있고 자체 인증이 없습니다. SSH 터널로 접속합니다.
+
+```powershell
+ssh -N -L 8001:127.0.0.1:8001 SSH_USER@SERVER_IP
+```
+
+터널을 켜 둔 채 다른 창에서:
+
+```powershell
+claude mcp add --transport http zabbix http://localhost:8001/mcp
+```
+
+| 도구 | 반환 |
+|---|---|
+| `get_active_problems()` | 해결되지 않은 Problem 최대 20개 |
+| `get_item_history(item_key, minutes)` | min/max/avg와 최근 30개 (최대 24시간) |
+| `get_coupon_stats()` | 쿠폰 지표 5개의 최신 값 |
+| `get_host_summary()` | CPU, 메모리, DB 연결, health, 컨테이너, Problem 수 |
+
+도구 호출 로그:
+
+```bash
+docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.yml logs mcp-zabbix | grep '"tool"'
+```
+
+## 8. 확인 체크리스트
+
+내 PC(PowerShell, `C:\CouponRush`)에서 실행합니다. 서버 `.env`의 `ADMIN_TOKEN`을 입력합니다.
+
+```powershell
+$base = "http://SERVER_IP:8000"
+```
+
+```powershell
+$token = Read-Host "server ADMIN_TOKEN"
+```
+
+```powershell
+function Reset-Coupon { Invoke-RestMethod -Method Post "$base/api/admin/reset/1" -Headers @{ 'X-Admin-Token' = $token } }
+```
+
+```powershell
+function Invoke-K6($script) { docker run --rm -v "${PWD}/load:/load:ro" -e BASE_URL=$base -e ADMIN_TOKEN=$token grafana/k6 run --quiet "/load/$script" }
+```
+
+### 8-1. 수집 확인
+
+- [ ] Zabbix → Monitoring → Latest data에서 `coupon-server`의 `coupon.*` 값이 10초마다 갱신된다
+- [ ] 컨테이너 상태와 `PostgreSQL connections total`에 값이 있다
+- [ ] 서버에서 `docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.yml exec -T mcp-zabbix python - < scripts/mcp_check.py`가 도구 4개 모두 `ok`
+
+### 8-2. 중복 발급
+
+```powershell
+Reset-Coupon; Invoke-K6 coupon_dup.js
+```
+
+- [ ] 30초 안에 `Duplicate coupons issued` (High)
+- [ ] MCP `get_active_problems`, `get_coupon_stats`에 보인다
+
+### 8-3. 초과 발급과 응답 지연
+
+```powershell
+Reset-Coupon; Invoke-K6 coupon_rush.js
+```
+
+- [ ] 30초 안에 `Coupon over-issued` (High)
+- [ ] `Issue API average response is slow` (Warning). 서버가 빨라 평균이 2000ms 이하면 뜨지 않는 것이 정상입니다. 마지막 요청 1분 뒤 해제됩니다.
+- [ ] MCP `get_item_history("coupon.avg_response_ms_1m", 10)`의 max가 올라갔다
+
+### 8-4. CPU
+
+```powershell
+Invoke-K6 coupon_sustain.js
+```
+
+- [ ] 7분 부하 중 `get_item_history("system.cpu.util", 10)`로 CPU가 오르는 것을 본다
+- [ ] 5분 평균이 90% 이상이면 `CPU 5m average is high` (Warning)
+- [ ] 90%에 못 미치면: 호스트 매크로 `{$CPU.AVG5M.WARN}`을 낮춰 Trigger만 확인하고 **90으로 되돌린다**
+
+부하 중 k6를 서버에서 돌리면 k6 자체가 CPU를 쓰므로 내 PC에서 실행하세요.
+
+### 8-5. 정리
+
+```powershell
+Reset-Coupon
+```
+
+- [ ] 초과/중복 Problem이 해제된다
+
+## 로컬에서 확인한 결과 (Windows, Docker Desktop, Zabbix 7.0.32)
+
+| 확인 | 결과 |
+|---|---|
+| 중복 부하 | `duplicate_users` 5, Problem 발생 |
+| 1000건 부하 | 994장 발급, 평균 2828ms, 초과 발급과 응답 지연 Problem 발생 |
+| CPU | 임계값을 1로 낮춰 Trigger 동작만 확인. 90% 조건은 **확인하지 못함** |
+| MCP | 도구 4개 정상, `Host` 헤더가 다르면 421, MCP 토큰의 쓰기 호출은 거부됨 |
+
+**확인하지 못한 것:** 실제 Linux 서버에서의 동작(`DOCKER_GID`, 메모리 여유), GitHub Actions 배포, SSH 터널을 통한 MCP 접속.

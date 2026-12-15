@@ -1,0 +1,86 @@
+# 쿠폰 앱(docker-compose.yml)을 먼저 띄운 뒤 실행한다.
+#   docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.yml up -d --build
+name: couponrush-zabbix
+
+x-db-env: &db-env
+  DB_SERVER_HOST: zabbix-db
+  POSTGRES_USER: zabbix
+  POSTGRES_PASSWORD: ${ZBX_DB_PASSWORD:?set in .env.zabbix}
+  POSTGRES_DB: zabbix
+
+services:
+  zabbix-db:
+    image: postgres:16
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${ZBX_DB_PASSWORD:?set in .env.zabbix}
+      POSTGRES_DB: zabbix
+    volumes:
+      - zabbix-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zabbix -d zabbix"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0.32
+    restart: unless-stopped
+    mem_limit: 1g
+    environment: *db-env
+    depends_on:
+      zabbix-db:
+        condition: service_healthy
+    networks: [default, app]
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0.32
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      <<: *db-env
+      ZBX_SERVER_HOST: zabbix-server
+      PHP_TZ: Asia/Seoul
+    ports:
+      - "${ZABBIX_WEB_PORT:-8080}:8080"
+    depends_on:
+      - zabbix-server
+
+  zabbix-agent2:
+    image: zabbix/zabbix-agent2:alpine-7.0.32
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ZBX_HOSTNAME: coupon-server
+      ZBX_SERVER_HOST: zabbix-server
+    # Docker 소켓 접근은 사실상 호스트 root 권한이다. agent2의 포트는 호스트에 열지 않는다.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    group_add:
+      - "${DOCKER_GID:-0}"
+    networks: [default, app]
+
+  mcp-zabbix:
+    build: ./mcp_zabbix
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ZABBIX_URL: http://zabbix-web:8080/api_jsonrpc.php
+      ZABBIX_API_TOKEN: ${MCP_ZABBIX_TOKEN:-}
+      ZABBIX_HOST: coupon-server
+    # 서버 안(127.0.0.1)에서만 접속할 수 있다. 밖에서는 SSH 터널을 쓴다.
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8001}:8000"
+    depends_on:
+      - zabbix-web
+
+volumes:
+  zabbix-db:
+
+networks:
+  default:
+  app:
+    external: true
+    name: couponrush_default

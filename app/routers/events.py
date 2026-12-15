@@ -1,0 +1,66 @@
+"""쿠폰 발급/조회 API.
+
+주의: issue_coupon은 숙제 시연용으로 일부러 동시성 버그를 남겨 둔 코드다. README 참고.
+"""
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.database import SessionLocal
+from app.models import CouponEvent, IssuedCoupon
+from app.schemas import EventResponse, IssueRequest, IssueResponse
+
+router = APIRouter(prefix="/api/events", tags=["events"])
+
+
+def _get_event(db: Session, event_id: int) -> CouponEvent:
+    event = db.get(CouponEvent, event_id)
+    if event is None:
+        raise HTTPException(404, detail="EVENT_NOT_FOUND")
+    return event
+
+
+# 세션을 Depends로 받지 않고 함수 안에서 열고 닫는다. Depends로 받으면 응답을 만드는 동안에도
+# 커넥션을 쥐고 있어, 작은 풀과 스레드풀이 서로를 기다리며 pool_timeout까지 멈춘다.
+# async def가 아니라 def: 스레드풀에서 실행되어 worker 안에서도 요청이 겹친다.
+@router.post("/{event_id}/issue", response_model=IssueResponse, status_code=201)
+def issue_coupon(event_id: int, body: IssueRequest):
+    with SessionLocal() as db:
+        event = _get_event(db, event_id)
+
+        if datetime.now(timezone.utc) < event.open_at:
+            raise HTTPException(403, detail="NOT_OPEN_YET")
+
+        already_issued = db.scalars(
+            select(IssuedCoupon)
+            .where(IssuedCoupon.event_id == event_id, IssuedCoupon.user_id == body.user_id)
+            .limit(1)
+        ).first()
+        if already_issued is not None:
+            raise HTTPException(409, detail="ALREADY_ISSUED")
+
+        if event.remaining_quantity <= 0:
+            raise HTTPException(409, detail="SOLD_OUT")
+
+        # 조회해 둔 값을 파이썬에서 계산해 덮어쓴다.
+        event.remaining_quantity = event.remaining_quantity - 1
+        coupon = IssuedCoupon(event_id=event_id, user_id=body.user_id)
+        db.add(coupon)
+        db.commit()
+        db.refresh(coupon)
+
+        return IssueResponse(
+            coupon_id=coupon.id,
+            event_id=coupon.event_id,
+            user_id=coupon.user_id,
+            issued_at=coupon.issued_at,
+        )
+
+
+@router.get("/{event_id}", response_model=EventResponse)
+def get_event(event_id: int):
+    with SessionLocal() as db:
+        return EventResponse.model_validate(_get_event(db, event_id), from_attributes=True)
