@@ -97,6 +97,7 @@
     <nav id="nav">
       <a href="#/" data-r="coupon">이벤트</a><a href="#/mine" data-r="mine">내 쿠폰</a>
       <a href="#/ops" data-r="ops">운영 현황</a><a href="#/agents" data-r="agents">Agent 대화</a>
+      <a href="#/demo" data-r="demo">장애 시연</a>
     </nav>
   </div></header>
   <main id="view"></main>
@@ -244,8 +245,85 @@
       return h("div", {}, h("h1", { style: "font-size:44px" }, "Agent 대화"), h("p", { class: "muted", style: "margin:4px 0 28px" }, "Watcher(서버)와 Fixer(내 PC)가 A2A로 주고받은 메시지 · 출처: logs/a2a.jsonl"), h("div", { class: "chat" }, left, right));
     }
 
+    // ---------- 장애 시연 ----------
+    // 관리자 토큰이 맞아야 버튼이 켜진다. 토큰은 이 화면의 메모리에만 두고 저장하지 않는다.
+    function demoView() {
+      clearInterval(timer);
+      let token = "", busy = false;
+      const buttons = [], out = h("p", { id: "message" }), status = h("p", { class: "muted" }, "-");
+      const input = h("input", { type: "password", placeholder: "관리자 토큰 (ADMIN_TOKEN)", autocomplete: "off" });
+      const unlock = h("button", {}, "확인");
+      const say = (text, cls) => { out.textContent = text; out.className = cls || ""; };
+      const sync = () => { for (const b of buttons) b.disabled = busy || !token; };
+      async function stats(t) {
+        const r = await fetch(`/api/admin/stats/${EVENT_ID}`, { headers: { "X-Admin-Token": t } });
+        if (!r.ok) throw new Error(r.status);
+        const s = await r.json();
+        status.textContent = `지금: 발급 ${num(s.issued_count)} / ${num(s.total_quantity)}장 · 중복 발급 사용자 ${num(s.duplicate_users)}명`;
+      }
+      async function check() {
+        token = ""; sync();
+        const t = input.value.trim();
+        try { await stats(t); token = t; say("확인됐어요. 버튼을 쓸 수 있어요.", "ok"); }
+        catch (e) { say(e.message === "403" ? "토큰이 맞지 않아요." : "확인하지 못했어요. 잠시 후 다시 시도해 주세요.", "err"); }
+        sync();
+      }
+      async function send(count, userId) {
+        const counts = {};
+        await Promise.all(Array.from({ length: count }, (_, i) =>
+          fetch(`/api/events/${EVENT_ID}/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user_id: userId(i) }) })
+            .then((r) => r.status, () => "연결 실패")
+            .then((s) => { counts[s] = (counts[s] || 0) + 1; })));
+        return counts;
+      }
+      const describe = (c) => `성공 ${c[201] || 0}건 · 거절 ${c[409] || 0}건 · 그 외 ${Object.entries(c).reduce((n, [k, v]) => (k === "201" || k === "409" ? n : n + v), 0)}건`;
+      function action(label, note, run) {
+        const b = h("button", { style: "min-width:150px" }, label);
+        b.addEventListener("click", async () => {
+          busy = true; sync(); say(`${label} 진행 중…`);
+          try { say(await run(), "ok"); } catch { say("요청에 실패했어요.", "err"); }
+          try { await stats(token); } catch {}
+          busy = false; sync();
+        });
+        buttons.push(b);
+        return h("div", { style: "display:flex;gap:18px;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)" }, b, h("span", { class: "muted" }, note));
+      }
+      const rows = [
+        action("간단한 에러", "같은 ID로 두 번 요청해서 '이미 발급' 거절을 만들어요.", async () => {
+          const id = "simple-" + Date.now();
+          const first = await send(1, () => id), second = await send(1, () => id);
+          return `첫 번째: ${describe(first)} / 두 번째: ${describe(second)}`;
+        }),
+        action("중복 발급", "한 사람 ID로 10건을 한꺼번에 보내요. 두 장 이상 나올 때까지 ID를 바꿔 최대 20번 해요.", async () => {
+          for (let n = 1; n <= 20; n++) {
+            const id = `dup-${Date.now()}-${n}`, c = await send(10, () => id);
+            if ((c[201] || 0) >= 2) return `${n}번째 시도에서 한 사람(${id})에게 ${c[201]}장이 나갔어요.`;
+            if (!c[201]) return `더 발급되지 않아요 (${describe(c)}). 초기화한 뒤 다시 눌러 주세요.`;
+          }
+          return "20번 해 봤지만 중복이 나오지 않았어요. 한 번 더 눌러 주세요.";
+        }),
+        action("초과 발급", "서로 다른 ID로 1,000건을 한꺼번에 보내요. 서버가 잠깐 느려질 수 있어요.", async () => {
+          if (!confirm("실제 요청 1,000건을 보내요. Watcher가 켜져 있으면 LLM 비용이 나갈 수 있어요. 진행할까요?")) return "취소했어요.";
+          const run = Date.now();
+          return describe(await send(1000, (i) => `load-${run}-${i}`));
+        }),
+        action("초기화", "발급 기록을 모두 지우고 100장으로 되돌려요.", async () => {
+          if (!confirm("발급 기록을 모두 지워요. 되돌릴 수 없어요. 진행할까요?")) return "취소했어요.";
+          const r = await fetch(`/api/admin/reset/${EVENT_ID}`, { method: "POST", headers: { "X-Admin-Token": token } });
+          if (!r.ok) throw new Error(r.status);
+          return "초기화했어요.";
+        }),
+      ];
+      unlock.addEventListener("click", check);
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
+      sync();
+      return h("div", { class: "narrow" }, h("h1", { class: "hero", style: "font-size:40px" }, "장애 시연"),
+        h("p", { class: "muted" }, "버튼으로 에러를 만들고 운영 현황에서 확인해요."),
+        h("div", { class: "card" }, h("label", {}, "관리자 토큰"), h("div", { class: "form" }, input, unlock), out, status, rows));
+    }
+
     // ---------- 라우터 ----------
-    const ROUTES = { "": ["coupon", couponView], mine: ["mine", mineView], ops: ["ops", opsView], agents: ["agents", agentsView] };
+    const ROUTES = { "": ["coupon", couponView], mine: ["mine", mineView], ops: ["ops", opsView], agents: ["agents", agentsView], demo: ["demo", demoView] };
     function route() {
       const key = location.hash.replace(/^#\/?/, ""), [name, build] = ROUTES[key] || ROUTES[""];
       clearInterval(timer);
