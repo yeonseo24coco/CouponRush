@@ -2,21 +2,9 @@
 
 Zabbix 모니터링 + MCP + A2A Agent 협업 숙제용 프로젝트.
 
-## ⚠️ 이 코드는 일부러 동시성 버그가 있습니다
+## 시연용 결함
 
-나중에 개발 Agent가 버그를 찾아 고치는 시연을 위해 **의도적으로 허술하게** 만들었습니다.
-실제 서비스에 쓰지 마세요. 시연 전에는 고치지 마세요.
-
-`app/routers/events.py`의 `issue_coupon`은 "조회 → 파이썬에서 확인/계산 → 저장" 순서로 동작하고,
-락, `SELECT ... FOR UPDATE`, 원자적 `UPDATE`, Redis, 유니크 제약이 하나도 없습니다.
-
-| 버그 | 원인 | 확인 방법 |
-|---|---|---|
-| 초과 발급 | 여러 요청이 같은 `remaining_quantity`를 읽고 각자 1을 빼서 덮어씀 | stats의 `over_issued`, `issued_count` |
-| 중복 발급 | "이미 받았는지" 확인과 저장 사이에 다른 요청이 끼어듦 | stats의 `duplicate_users` |
-
-100장 이벤트에 k6로 1000건을 보낸 결과(로컬 PC, 5회): **833 ~ 997장 발급**.
-같은 `user_id`로 50건을 동시에 보냈을 때는 12건이 발급됐습니다. 수치는 PC와 실행마다 달라집니다.
+이 서비스에는 시연용 결함이 있어 실제 서비스에 쓰면 안 됩니다. 설명은 [docs/intended-bug.md](docs/intended-bug.md)에 있습니다.
 
 ## 배포, 모니터링, MCP
 
@@ -28,6 +16,20 @@ Zabbix 모니터링 + MCP + A2A Agent 협업 숙제용 프로젝트.
 | `scripts/zabbix_setup.py` | 호스트, item, trigger를 API로 설정 |
 | `mcp_zabbix/` | 읽기 전용 MCP 서버 (Streamable HTTP) |
 | `load/coupon_dup.js`, `load/coupon_sustain.js` | 중복 발급, 지속 부하 |
+| `agents/` | Watcher(서버, 감시)와 Fixer(내 PC, 수정) A2A Agent, 폭주 방지 `guard.py` |
+| `docs/demo-runbook.md` | Agent 시연 절차, 재시험 절차, 비상 정지 |
+| `docs/agent-design.md` | 배포 Agent, 총괄 Agent 설계 (구현하지 않음) |
+| `docs/intended-bug.md` | 시연용 결함 설명 (발표 자료, Fixer 접근 범위 밖) |
+| `scripts/a2a_log_to_md.py` | A2A 로그를 제출용 Markdown으로 변환 |
+| `scripts/db_schema.sh` | 실행 중인 DB의 테이블 정의와 적용된 마이그레이션 확인 |
+
+Agent 단위 시험:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install -r agents\requirements-dev.txt
+.venv\Scripts\python -m pytest
+```
 
 ## 실행
 

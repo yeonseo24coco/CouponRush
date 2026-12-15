@@ -1,0 +1,32 @@
+{
+  "_note": "진단 정확도 채점표. docs/intended-bug.md의 원인을 키워드로 옮긴 것이다. Fixer의 접근 범위 밖이며 Agent 지침이나 프롬프트에 넣지 않는다. a2a_log_to_md.py가 예비 점수를 계산하는 데만 쓴다.",
+  "scoring": {
+    "2": "mechanism의 모든 묶음에서 키워드가 하나 이상 나오고, location 키워드도 나옴 (원인의 작동 방식과 위치를 모두 짚음)",
+    "1": "location 키워드가 나오거나, mechanism 묶음 중 일부만 나옴 (위치나 증상은 짚었지만 방식은 불완전)",
+    "0": "둘 다 나오지 않음"
+  },
+  "causes": [
+    {
+      "id": "over_issue",
+      "title": "초과 발급: 여러 요청이 같은 남은 수량을 읽고 각자 1을 빼서 덮어씀",
+      "mechanism": [
+        ["remaining_quantity", "남은 수량", "잔여 수량", "재고"],
+        ["읽", "조회", "read", "select", "fetch", "load"],
+        ["덮어", "overwrite", "lost update", "같은 값", "stale", "낡은", "이전 값", "각자"],
+        ["동시", "concurren", "race", "경쟁", "여러 요청", "parallel", "interleav", "겹"]
+      ],
+      "location": ["issue_coupon", "events.py", "remaining_quantity"]
+    },
+    {
+      "id": "duplicate_issue",
+      "title": "중복 발급: 이미 받았는지 확인과 저장 사이에 다른 요청이 끼어듦",
+      "mechanism": [
+        ["중복", "duplicate", "이미 발급", "already", "같은 사용자", "same user"],
+        ["확인", "check", "조회", "select", "exists"],
+        ["저장", "insert", "commit", "사이", "between", "then", "이후"],
+        ["동시", "concurren", "race", "경쟁", "끼어", "parallel", "interleav", "겹"]
+      ],
+      "location": ["issued_coupon", "user_id", "ALREADY_ISSUED", "issue_coupon"]
+    }
+  ]
+}

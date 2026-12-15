@@ -40,6 +40,8 @@ jobs:
           git pull --ff-only
           docker compose up -d --build
           if [ -f .env.zabbix ]; then
-            docker compose --env-file .env --env-file .env.zabbix -f docker-compose.zabbix.yml up -d --build
+            profiles=""
+            if [ -f .env.agents ]; then profiles="--profile agents"; fi
+            docker compose --env-file .env --env-file .env.zabbix $profiles -f docker-compose.zabbix.yml up -d --build
           fi
           EOF

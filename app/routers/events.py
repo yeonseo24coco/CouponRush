@@ -1,7 +1,4 @@
-"""쿠폰 발급/조회 API.
-
-주의: issue_coupon은 숙제 시연용으로 일부러 동시성 버그를 남겨 둔 코드다. README 참고.
-"""
+"""쿠폰 발급/조회 API."""
 
 from datetime import datetime, timezone
 
@@ -45,7 +42,6 @@ def issue_coupon(event_id: int, body: IssueRequest):
         if event.remaining_quantity <= 0:
             raise HTTPException(409, detail="SOLD_OUT")
 
-        # 조회해 둔 값을 파이썬에서 계산해 덮어쓴다.
         event.remaining_quantity = event.remaining_quantity - 1
         coupon = IssuedCoupon(event_id=event_id, user_id=body.user_id)
         db.add(coupon)

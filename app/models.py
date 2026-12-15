@@ -17,7 +17,6 @@ class CouponEvent(Base):
 
 
 class IssuedCoupon(Base):
-    # 의도적으로 (event_id, user_id) 유니크 제약을 두지 않는다. README 참고.
     __tablename__ = "issued_coupon"
 
     id: Mapped[int] = mapped_column(primary_key=True)

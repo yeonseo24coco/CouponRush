@@ -76,6 +76,31 @@ services:
     depends_on:
       - zabbix-web
 
+  # 프로필 'agents'를 켰을 때만 시작한다: docker compose ... --profile agents up -d --build
+  watcher:
+    profiles: ["agents"]
+    build:
+      context: .
+      dockerfile: agents/watcher/Dockerfile
+    restart: unless-stopped
+    mem_limit: 128m
+    env_file:
+      - path: .env.agents
+        required: false
+    environment:
+      WATCHER_MCP_URL: http://mcp-zabbix:8000/mcp
+      WATCHER_LOG_PATH: /srv/logs/a2a.jsonl
+      GUARD_STOP_FILE: /srv/logs/STOP
+      GUARD_APPROVE_FILE: /srv/logs/APPROVE
+      WATCHER_PUBLIC_URL: http://localhost:${WATCHER_PORT:-9100}/a2a/
+    volumes:
+      - ./logs:/srv/logs
+    # 서버 안(127.0.0.1)에서만 접속할 수 있다. 밖에서는 SSH 터널(-L 9100:127.0.0.1:9100)을 쓴다.
+    ports:
+      - "127.0.0.1:${WATCHER_PORT:-9100}:9100"
+    depends_on:
+      - mcp-zabbix
+
 volumes:
   zabbix-db:
 

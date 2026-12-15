@@ -2,6 +2,11 @@
 .env.*
 !.env.example
 !.env.zabbix.example
+!.env.agents.example
+.fixer-work/
+.pytest_cache/
+STOP
+APPROVE
 logs/
 __pycache__/
 *.pyc
