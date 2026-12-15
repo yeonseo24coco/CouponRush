@@ -12,7 +12,7 @@ services:
   zabbix-db:
     image: postgres:16
     restart: unless-stopped
-    mem_limit: 1g
+    mem_limit: 384m
     environment:
       POSTGRES_USER: zabbix
       POSTGRES_PASSWORD: ${ZBX_DB_PASSWORD:?set in .env.zabbix}
@@ -28,7 +28,7 @@ services:
   zabbix-server:
     image: zabbix/zabbix-server-pgsql:alpine-7.0.32
     restart: unless-stopped
-    mem_limit: 1g
+    mem_limit: 384m
     environment: *db-env
     depends_on:
       zabbix-db:
@@ -38,7 +38,7 @@ services:
   zabbix-web:
     image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0.32
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: 256m
     environment:
       <<: *db-env
       ZBX_SERVER_HOST: zabbix-server
@@ -51,7 +51,7 @@ services:
   zabbix-agent2:
     image: zabbix/zabbix-agent2:alpine-7.0.32
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 128m
     environment:
       ZBX_HOSTNAME: coupon-server
       ZBX_SERVER_HOST: zabbix-server
@@ -65,7 +65,7 @@ services:
   mcp-zabbix:
     build: ./mcp_zabbix
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 128m
     environment:
       ZABBIX_URL: http://zabbix-web:8080/api_jsonrpc.php
       ZABBIX_API_TOKEN: ${MCP_ZABBIX_TOKEN:-}
