@@ -3,6 +3,30 @@ services:
     image: postgres:16
     restart: unless-stopped
     mem_limit: 256m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    # 로그를 JSON 파일로 남긴다 (mcp-logs가 읽기 전용으로 읽는다). 1초 이상 걸린 쿼리도 기록한다.
+    # 요일별 파일을 7일 주기로 덮어써서 용량이 늘어나지 않는다.
+    # log_directory는 데이터 폴더 안의 log/ 이다. 이미 postgres 소유라서 권한 문제로 부팅이 실패할 일이 없다.
+    command:
+      - postgres
+      - -c
+      - logging_collector=on
+      - -c
+      - log_destination=jsonlog
+      - -c
+      - log_directory=log
+      - -c
+      - log_filename=postgresql-%a.log
+      - -c
+      - log_truncate_on_rotation=on
+      - -c
+      - log_rotation_age=1d
+      - -c
+      - log_rotation_size=0
+      - -c
+      - log_min_duration_statement=1000
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
@@ -19,6 +43,9 @@ services:
     build: .
     restart: unless-stopped
     mem_limit: 512m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     env_file: .env
     ports:
       - "${APP_PORT:-8000}:8000"

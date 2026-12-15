@@ -58,6 +58,8 @@ services:
     # Docker 소켓 접근은 사실상 호스트 root 권한이다. agent2의 포트는 호스트에 열지 않는다.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # 앱 로그를 읽기 전용으로 마운트한다 (log.count 능동 점검이 이 파일을 읽는다)
+      - ./logs:/var/log/coupon:ro
     group_add:
       - "${DOCKER_GID:-0}"
     networks: [default, app]
@@ -76,6 +78,35 @@ services:
     depends_on:
       - zabbix-web
 
+  # 로그 조회 MCP: 파일만 읽는다 (앱 로그, PostgreSQL JSON 로그). Docker 소켓은 없다.
+  mcp-logs:
+    profiles: ["agents"]
+    build:
+      context: .
+      dockerfile: mcp_logs/Dockerfile
+    restart: unless-stopped
+    mem_limit: 128m
+    # Postgres 로그 파일은 postgres(uid 999) 소유에 0600 권한이다. 같은 uid로 실행해서 읽기만 한다.
+    user: "999:999"
+    environment:
+      MCP_ZABBIX_URL: http://mcp-zabbix:8000/mcp
+      APP_LOG_PATH: /var/log/coupon/app.log
+      PG_LOG_DIR: /var/log/postgresql
+    volumes:
+      - ./logs:/var/log/coupon:ro
+      # Postgres 데이터 볼륨의 log/ 하위 폴더만 읽기 전용으로 보인다 (데이터 파일은 보이지 않는다).
+      - type: volume
+        source: pgdata
+        target: /var/log/postgresql
+        read_only: true
+        volume:
+          subpath: log
+    # 서버 안(127.0.0.1)에서만 접속할 수 있다. 밖에서는 SSH 터널을 쓴다.
+    ports:
+      - "127.0.0.1:${MCP_LOGS_PORT:-8002}:8000"
+    depends_on:
+      - mcp-zabbix
+
   # 프로필 'agents'를 켰을 때만 시작한다: docker compose ... --profile agents up -d --build
   watcher:
     profiles: ["agents"]
@@ -89,6 +120,7 @@ services:
         required: false
     environment:
       WATCHER_MCP_URL: http://mcp-zabbix:8000/mcp
+      WATCHER_LOGS_MCP_URL: http://mcp-logs:8000/mcp
       WATCHER_LOG_PATH: /srv/logs/a2a.jsonl
       GUARD_STOP_FILE: /srv/logs/STOP
       GUARD_APPROVE_FILE: /srv/logs/APPROVE
@@ -100,9 +132,14 @@ services:
       - "127.0.0.1:${WATCHER_PORT:-9100}:9100"
     depends_on:
       - mcp-zabbix
+      - mcp-logs
 
 volumes:
   zabbix-db:
+  # 앱 스택(docker-compose.yml)의 Postgres 데이터 볼륨. mcp-logs는 log/ 하위 폴더만 읽기 전용으로 마운트한다.
+  pgdata:
+    external: true
+    name: couponrush_pgdata
 
 networks:
   default:

@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     db_pool_timeout: float = 30
 
     log_file: str = "logs/app.log"
+    log_max_bytes: int = 10 * 1024 * 1024  # 파일 하나의 최대 크기
+    log_backup_count: int = 2  # 회전된 파일 수 (현재 파일까지 모두 3개)
 
     @property
     def database_url(self) -> URL:

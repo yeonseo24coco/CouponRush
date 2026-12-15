@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 
 from app.config import settings
+from app.rotating_log import LockedRotatingFileHandler
 
 
 class JsonFormatter(logging.Formatter):
@@ -31,7 +32,7 @@ def setup_logging() -> logging.Logger:
     os.makedirs(os.path.dirname(settings.log_file) or ".", exist_ok=True)
     handlers = [
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(settings.log_file, encoding="utf-8"),
+        LockedRotatingFileHandler(settings.log_file, settings.log_max_bytes, settings.log_backup_count),
     ]
     for handler in handlers:
         handler.setFormatter(JsonFormatter())

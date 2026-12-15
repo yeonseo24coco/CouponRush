@@ -24,14 +24,35 @@ HOST_GROUP = "CouponRush"
 TEMPLATES = ["Linux by Zabbix agent", "Docker by Zabbix agent 2"]
 MCP_NAME = "mcp-reader"
 
+# ---- 앱 로그 수집 (agent2 능동 점검, log.count) ---------------------------------------------
+# 앱의 JSON 로그 한 줄: {"time": ..., "level": "INFO", ..., "path": "/api/events/1/issue", "status": 201, "duration_ms": 12.3}
+# 정규식은 PCRE이다. item key 안에 그대로 들어가므로 큰따옴표와 중괄호를 쓰지 않는다
+# ("." 하나가 따옴표 한 글자를 대신한다).
+APP_LOG_PATH = "/var/log/coupon/app.log"  # docker-compose.zabbix.yml에서 ./logs를 읽기 전용으로 마운트한 위치
+ERROR_PATTERN = r"level.: .ERROR|status.: 5[0-9][0-9][^0-9]"  # ERROR 레벨 줄 또는 5xx 응답 줄
+SLOW_PATTERN = r"path.: ./api/events/.*duration_ms.: ([2-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]+)[^0-9]"  # 2000ms 이상
+LOG_ITEMS = [
+    ("App log: error lines", ERROR_PATTERN),
+    ("App log: slow request lines (>= 2s)", SLOW_PATTERN),
+]
+
+
+def log_count_key(pattern: str) -> str:
+    """log.count[file,regexp,encoding,maxproclines,mode]. mode=skip은 새 item이 과거 로그를 한꺼번에 세지 않게 한다."""
+    return f'log.count["{APP_LOG_PATH}","{pattern}",,,skip]'
+
+
+ERROR_LOG_KEY = log_count_key(ERROR_PATTERN)
+SLOW_LOG_KEY = log_count_key(SLOW_PATTERN)
+
 # item type
-AGENT, DEPENDENT, HTTP_AGENT = 0, 18, 19
+AGENT, ZABBIX_ACTIVE, DEPENDENT, HTTP_AGENT = 0, 7, 18, 19
 # value type
 FLOAT, UNSIGNED, TEXT = 0, 3, 4
 # preprocessing type
 BOOL_TO_DECIMAL, JSONPATH = 6, 12
 # trigger priority
-WARNING, HIGH = 2, 4
+WARNING, AVERAGE, HIGH = 2, 3, 4
 
 
 def load_env() -> dict:
@@ -189,12 +210,26 @@ def ensure_items(api: Zabbix, host_id: str, interface_id: str, env: dict) -> Non
     })
 
 
+def ensure_log_items(api: Zabbix, host_id: str) -> None:
+    for name, pattern in LOG_ITEMS:
+        ensure_item(api, host_id, {
+            "name": name,
+            "key_": log_count_key(pattern),
+            "type": ZABBIX_ACTIVE,  # log.count는 능동 점검에서만 동작한다
+            "value_type": UNSIGNED,
+            "delay": "1m",  # 센 값은 직전 점검 이후의 새 줄이라 주기에 따라 달라진다
+            "history": "30d",
+        })
+
+
 def ensure_triggers(api: Zabbix, host_id: str) -> None:
     triggers = [
         ("Coupon over-issued", f"last(/{HOST}/coupon.over_issued)=1", HIGH),
         ("Duplicate coupons issued", f"last(/{HOST}/coupon.duplicate_users)>0", HIGH),
         ("Issue API average response is slow",
          f"last(/{HOST}/coupon.avg_response_ms_1m)>{{$COUPON.AVG_MS.WARN}}", WARNING),
+        ("App log error spike",
+         f"sum(/{HOST}/{ERROR_LOG_KEY},5m)>={{$COUPON.LOG_ERR.WARN}}", AVERAGE),
         ("CPU 5m average is high",
          f"avg(/{HOST}/system.cpu.util,5m)>={{$CPU.AVG5M.WARN}}", WARNING),
     ]
@@ -290,7 +325,9 @@ def main() -> None:
     # 임계값은 화면에서 바꾼 값을 다시 덮어쓰지 않는다.
     ensure_macro(api, host_id, "{$COUPON.AVG_MS.WARN}", "2000", overwrite=False)
     ensure_macro(api, host_id, "{$CPU.AVG5M.WARN}", "90", overwrite=False)
+    ensure_macro(api, host_id, "{$COUPON.LOG_ERR.WARN}", "10", overwrite=False)
     ensure_items(api, host_id, interface_id, env)
+    ensure_log_items(api, host_id)
     ensure_triggers(api, host_id)
     run_discovery_now(api, host_id)
     print(f"host {HOST} is configured")
