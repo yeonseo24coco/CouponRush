@@ -14,6 +14,11 @@ class IssueResponse(BaseModel):
     issued_at: datetime
 
 
+class IssuedCouponItem(BaseModel):
+    coupon_id: int
+    issued_at: datetime
+
+
 class EventResponse(BaseModel):
     id: int
     name: str

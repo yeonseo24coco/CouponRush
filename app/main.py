@@ -6,12 +6,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.logging_config import setup_logging
-from app.routers import admin, events
+from app.routers import admin, events, ops
 
 logger = setup_logging()
 app = FastAPI(title="CouponRush")
 app.include_router(events.router)
 app.include_router(admin.router)
+app.include_router(ops.ops)
+app.include_router(ops.coupons)
 
 INDEX_HTML = Path(__file__).parent / "static" / "index.html"
 
