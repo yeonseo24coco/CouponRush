@@ -1,5 +1,5 @@
 // 지속 부하: CPU 5분 평균 Trigger 확인용.
-// 환경변수: BASE_URL (필수), VUS (기본 200), DURATION (기본 7m)
+// 환경변수: BASE_URL (필수), ADMIN_TOKEN (필수: user_id를 지정해서 발급), VUS (기본 200), DURATION (기본 7m)
 import http from "k6/http";
 import exec from "k6/execution";
 
@@ -22,6 +22,6 @@ export default function () {
   http.post(
     `${BASE_URL}/api/events/1/issue`,
     JSON.stringify({ user_id: `s-${__VU}-${__ITER}` }),
-    { headers: { "Content-Type": "application/json" }, timeout: "60s" }
+    { headers: { "Content-Type": "application/json", "X-Admin-Token": __ENV.ADMIN_TOKEN || "" }, timeout: "60s" }
   );
 }

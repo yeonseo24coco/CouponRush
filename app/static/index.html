@@ -88,6 +88,11 @@
     .approve b { color: var(--amber); font-size: 18px; display: block; margin-bottom: 6px; }
     .note { color: var(--muted); padding: 16px 0; }
     .hidden { display: none; }
+    .auth { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
+    .auth input { flex: none; }
+    .auth button.ghost { border: 0; padding: 6px; font-weight: 400; }
+    #who { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--muted); }
+    #who button { padding: 7px 14px; border-radius: 10px; background: transparent; color: var(--teal); border: 1.5px solid var(--teal); }
     @media (max-width: 860px) { .stats { grid-template-columns: 1fr 1fr; } .grid2, .chat { grid-template-columns: 1fr; } .hero { font-size: 38px; } nav a { padding: 8px 10px; font-size: 14px; } .bar { flex-wrap: wrap; } }
   </style>
 </head>
@@ -99,6 +104,7 @@
       <a href="#/ops" data-r="ops">운영 현황</a><a href="#/agents" data-r="agents">Agent 대화</a>
       <a href="#/demo" data-r="demo">장애 시연</a>
     </nav>
+    <span id="who"></span>
   </div></header>
   <main id="view"></main>
   <footer>CouponRush · FDE 4강 실습용 서비스</footer>
@@ -109,6 +115,7 @@
     const MESSAGES = {
       SOLD_OUT: "모두 소진됐어요.", ALREADY_ISSUED: "이미 발급받은 사용자예요.", NOT_OPEN_YET: "아직 오픈 전이에요.",
       DB_POOL_EXHAUSTED: "접속이 몰려 처리하지 못했어요. 잠시 후 다시 시도해 주세요.",
+      LOGIN_REQUIRED: "로그인이 필요해요.", WRONG_CREDENTIALS: "아이디 또는 비밀번호가 맞지 않아요.", USERNAME_TAKEN: "이미 있는 아이디예요.",
     };
     // 서버·Agent가 준 문자열은 항상 textContent로만 넣는다 (HTML로 해석하지 않는다).
     function h(tag, attrs, ...kids) {
@@ -125,25 +132,59 @@
     const api = async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(r.status); return r.json(); };
     function every(ms, fn) { clearInterval(timer); fn(); timer = setInterval(fn, ms); }
 
+    // ---------- 로그인 ----------
+    let me = null;
+    const who = document.getElementById("who");
+    function setMe(username) {
+      me = username;
+      who.replaceChildren(...(me ? [h("span", {}, me), h("button", { onclick: async () => { await fetch("/api/auth/logout", { method: "POST" }); setMe(null); route(); } }, "로그아웃")] : []));
+    }
+    function authForm() {
+      let signup = false;
+      const id = h("input", { placeholder: "아이디", maxlength: "30", autocomplete: "username" });
+      const pw = h("input", { type: "password", placeholder: "비밀번호", maxlength: "200", autocomplete: "current-password" });
+      const message = h("p", { id: "message" }), go = h("button", {}, "로그인"), swap = h("button", { class: "ghost" }, "처음이에요 · 회원가입");
+      const title = h("label", {}, "로그인하고 쿠폰 받기"), hint = h("p", { class: "muted hidden", style: "margin:0;font-size:14px" }, "아이디는 영문·숫자 3~30자, 비밀번호는 8자 이상. 실습용 사이트이니 다른 곳에서 쓰는 비밀번호는 쓰지 마세요.");
+      swap.addEventListener("click", () => {
+        signup = !signup; message.textContent = "";
+        go.textContent = signup ? "가입하기" : "로그인"; title.textContent = signup ? "회원가입" : "로그인하고 쿠폰 받기";
+        swap.textContent = signup ? "이미 계정이 있어요 · 로그인" : "처음이에요 · 회원가입"; hint.classList.toggle("hidden", !signup);
+      });
+      async function submit() {
+        message.className = ""; message.textContent = ""; go.disabled = true;
+        try {
+          const res = await fetch(`/api/auth/${signup ? "signup" : "login"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: id.value, password: pw.value }) });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) { setMe(data.username); route(); return; }
+          message.textContent = res.status === 422 ? "아이디는 영문·숫자 3~30자, 비밀번호는 8자 이상이에요." : (MESSAGES[data.detail] || `실패했어요 (${res.status})`);
+        } catch { message.textContent = "서버에 연결할 수 없어요."; }
+        message.className = "err"; go.disabled = false;
+      }
+      go.addEventListener("click", submit);
+      pw.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+      return h("div", {}, title, h("div", { class: "auth" }, id, pw, hint, go, swap), message);
+    }
+
     // ---------- 쿠폰 ----------
     function couponView() {
       const remaining = h("span", { class: "big" }, "-"), total = h("span", { class: "muted" }, "/ -장"), issued = h("span", { class: "muted" }, "발급 -장");
       const bar = h("div", { style: "width:0%" }), tag = h("span", {}, "선착순 이벤트"), title = h("h1", { class: "hero" }, "선착순 쿠폰");
-      const userId = h("input", { id: "userId", maxlength: "100", placeholder: "예: user_001", autocomplete: "off" });
-      userId.value = localStorage.getItem("uid") || ("user-" + Math.random().toString(36).slice(2, 8));
-      const message = h("p", { id: "message" }), btn = h("button", { id: "issue" }, "쿠폰 받기");
-      btn.addEventListener("click", async () => {
-        const uid = userId.value.trim(); message.className = "";
-        if (!uid) { message.textContent = "사용자 ID를 입력해 주세요."; message.className = "err"; return; }
-        localStorage.setItem("uid", uid); btn.disabled = true;
-        try {
-          const res = await fetch(`/api/events/${EVENT_ID}/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user_id: uid }) });
-          const data = await res.json().catch(() => ({}));
-          message.textContent = res.ok ? `발급 완료! 쿠폰 번호 ${data.coupon_id} · 내 쿠폰에서 확인할 수 있어요.` : (MESSAGES[data.detail] || `발급에 실패했어요 (${res.status})`);
-          message.className = res.ok ? "ok" : "err";
-        } catch { message.textContent = "서버에 연결할 수 없어요."; message.className = "err"; }
-        btn.disabled = false; refresh();
-      });
+      let action;
+      if (me) {
+        const message = h("p", { id: "message" }), btn = h("button", { id: "issue", style: "width:100%" }, "쿠폰 받기");
+        btn.addEventListener("click", async () => {
+          message.className = ""; btn.disabled = true;
+          try {
+            const res = await fetch(`/api/events/${EVENT_ID}/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+            if (res.status === 401) { setMe(null); route(); return; }
+            const data = await res.json().catch(() => ({}));
+            message.textContent = res.ok ? `발급 완료! 쿠폰 번호 ${data.coupon_id} · 내 쿠폰에서 확인할 수 있어요.` : (MESSAGES[data.detail] || `발급에 실패했어요 (${res.status})`);
+            message.className = res.ok ? "ok" : "err";
+          } catch { message.textContent = "서버에 연결할 수 없어요."; message.className = "err"; }
+          btn.disabled = false; refresh();
+        });
+        action = h("div", {}, btn, message);
+      } else action = authForm();
       async function refresh() {
         try {
           const e = await api(`/api/events/${EVENT_ID}`); const open = new Date(e.open_at);
@@ -160,25 +201,20 @@
         h("p", { class: "muted", style: "font-size:18px;margin:0 0 36px" }, "가장 먼저 누른 사람에게 드려요. 한 사람당 한 장만 받을 수 있어요."),
         h("div", { class: "card" },
           h("div", { class: "muted" }, "남은 수량"),
-          h("div", { class: "row" }, h("div", {}, remaining, " ", total), issued), h("div", { class: "progress" }, bar), h("hr"),
-          h("label", {}, "사용자 ID"), h("div", { class: "form" }, userId, btn), message),
+          h("div", { class: "row" }, h("div", {}, remaining, " ", total), issued), h("div", { class: "progress" }, bar), h("hr"), action),
         h("h2", { style: "margin-top:44px" }, "안내"),
-        h("ol", { class: "guide" }, ["쿠폰은 한 사람당 한 장만 발급돼요.", "수량이 모두 나가면 이벤트가 자동으로 종료돼요.", "발급된 쿠폰은 내 쿠폰에서 확인할 수 있어요."].map((t, i) => h("li", {}, h("b", {}, i + 1), t))));
+        h("ol", { class: "guide" }, ["쿠폰은 로그인한 계정당 한 장만 발급돼요.", "수량이 모두 나가면 이벤트가 자동으로 종료돼요.", "발급된 쿠폰은 내 쿠폰에서 확인할 수 있어요."].map((t, i) => h("li", {}, h("b", {}, i + 1), t))));
     }
 
     function mineView() {
-      const list = h("div", {}), uid = h("input", { placeholder: "사용자 ID" }); uid.value = localStorage.getItem("uid") || "";
-      async function load() {
-        const id = uid.value.trim(); list.replaceChildren(); if (!id) return;
-        try {
-          const rows = await api(`/api/events/${EVENT_ID}/coupons?user_id=${encodeURIComponent(id)}`);
-          list.append(...(rows.length ? rows.map((r) => h("div", { class: "coupon" }, h("span", {}, `쿠폰 번호 ${r.coupon_id}`), h("span", { class: "muted" }, new Date(r.issued_at).toLocaleString("ko-KR")))) : [h("p", { class: "note" }, "발급된 쿠폰이 없어요.")]));
-        } catch { list.append(h("p", { class: "note" }, "불러오지 못했어요.")); }
-      }
-      uid.addEventListener("keydown", (e) => { if (e.key === "Enter") load(); });
-      clearInterval(timer); load();
-      return h("div", { class: "narrow" }, h("h1", { class: "hero", style: "font-size:40px" }, "내 쿠폰"),
-        h("div", { class: "form", style: "margin-bottom:20px" }, uid, h("button", { onclick: load }, "조회")), list);
+      clearInterval(timer);
+      const head = h("h1", { class: "hero", style: "font-size:40px" }, "내 쿠폰");
+      if (!me) return h("div", { class: "narrow" }, head, h("div", { class: "card" }, authForm()));
+      const list = h("div", {});
+      api(`/api/events/${EVENT_ID}/coupons`).then(
+        (rows) => list.append(...(rows.length ? rows.map((r) => h("div", { class: "coupon" }, h("span", {}, `쿠폰 번호 ${r.coupon_id}`), h("span", { class: "muted" }, new Date(r.issued_at).toLocaleString("ko-KR")))) : [h("p", { class: "note" }, "발급된 쿠폰이 없어요.")])),
+        () => list.append(h("p", { class: "note" }, "불러오지 못했어요.")));
+      return h("div", { class: "narrow" }, head, list);
     }
 
     // ---------- 운영 현황 ----------
@@ -271,7 +307,7 @@
       async function send(count, userId) {
         const counts = {};
         await Promise.all(Array.from({ length: count }, (_, i) =>
-          fetch(`/api/events/${EVENT_ID}/issue`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user_id: userId(i) }) })
+          fetch(`/api/events/${EVENT_ID}/issue`, { method: "POST", headers: { "Content-Type": "application/json", "X-Admin-Token": token }, body: JSON.stringify({ user_id: userId(i) }) })
             .then((r) => r.status, () => "연결 실패")
             .then((s) => { counts[s] = (counts[s] || 0) + 1; })));
         return counts;
@@ -331,7 +367,8 @@
       document.getElementById("ro").style.display = name === "ops" || name === "agents" ? "inline-block" : "none";
       $view.replaceChildren(build());
     }
-    addEventListener("hashchange", route); route();
+    addEventListener("hashchange", route);
+    api("/api/auth/me").then((d) => setMe(d.username), () => setMe(null)).finally(route);
   </script>
 </body>
 </html>

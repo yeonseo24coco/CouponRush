@@ -36,7 +36,7 @@ export default function (data) {
   const res = http.post(
     `${BASE_URL}/api/events/${EVENT_ID}/issue`,
     JSON.stringify({ user_id: `k6-${data.runId}-${__VU}` }),
-    { headers: { "Content-Type": "application/json" }, timeout: "60s" }
+    { headers: { "Content-Type": "application/json", "X-Admin-Token": __ENV.ADMIN_TOKEN || "" }, timeout: "60s" }
   );
   if (res.status === 201) issued.add(1);
   else if (res.status === 409) rejected.add(1);

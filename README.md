@@ -62,6 +62,8 @@ docker compose up -d --build
 
 ## API
 
+쿠폰 발급과 내 쿠폰 조회는 로그인(`/api/auth/signup`, `/api/auth/login`)이 필요합니다. `user_id`를 직접 지정하는 발급은 `X-Admin-Token`이 있을 때만 됩니다 (부하 시험, 장애 시연용).
+
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | POST | `/api/events/{event_id}/issue` | 발급. body `{"user_id": "..."}` |
@@ -95,7 +97,7 @@ $token = ((Get-Content -Encoding utf8 .env | Where-Object { $_ -like 'ADMIN_TOKE
 ```
 
 ```powershell
-Invoke-RestMethod -Method Post http://localhost:8000/api/events/1/issue -ContentType 'application/json' -Body '{"user_id":"u1"}'
+Invoke-RestMethod -Method Post http://localhost:8000/api/events/1/issue -ContentType 'application/json' -Headers @{ 'X-Admin-Token' = $token } -Body '{"user_id":"u1"}'
 ```
 
 ```powershell

@@ -23,7 +23,7 @@ export default function (data) {
   http.post(
     `${BASE_URL}/api/events/${EVENT_ID}/issue`,
     JSON.stringify({ user_id: `dup-${data.runId}-${__VU % 10}` }),
-    { headers: { "Content-Type": "application/json" }, timeout: "60s" }
+    { headers: { "Content-Type": "application/json", "X-Admin-Token": __ENV.ADMIN_TOKEN || "" }, timeout: "60s" }
   );
 }
 

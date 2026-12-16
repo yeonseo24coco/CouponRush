@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class IssueRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=100)
+    user_id: str | None = Field(default=None, min_length=1, max_length=100)  # 관리자 토큰이 있을 때만 쓰인다
 
 
 class IssueResponse(BaseModel):

@@ -6,7 +6,7 @@ from tests.app.conftest import ADMIN
 
 
 def issue(client, user, event_id=1):
-    return client.post(f"/api/events/{event_id}/issue", json={"user_id": user})
+    return client.post(f"/api/events/{event_id}/issue", json={"user_id": user}, headers=ADMIN)
 
 
 def test_health(client):
@@ -75,7 +75,7 @@ def test_not_open_yet_is_403(client, make_event):
 @pytest.mark.parametrize("body", [{}, {"user_id": ""}, {"user_id": "x" * 101}, {"user": "alice"}])
 def test_invalid_issue_requests_are_422(client, make_event, body):
     make_event()
-    assert client.post("/api/events/1/issue", json=body).status_code == 422
+    assert client.post("/api/events/1/issue", json=body, headers=ADMIN).status_code == 422
 
 
 def test_admin_stats_shape_and_counts(client, make_event):

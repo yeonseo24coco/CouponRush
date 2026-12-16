@@ -27,18 +27,19 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def test_my_coupons_lists_only_that_user(ops_client, make_event):
+def test_my_coupons_lists_only_the_logged_in_user(ops_client, make_event):
     make_event(total=5)
-    ops_client.post("/api/events/1/issue", json={"user_id": "alice"})
-    ops_client.post("/api/events/1/issue", json={"user_id": "bob"})
-    rows = ops_client.get("/api/events/1/coupons", params={"user_id": "alice"}).json()
+    ops_client.post("/api/events/1/issue", json={"user_id": "bob"}, headers=ADMIN)
+    assert ops_client.get("/api/events/1/coupons").status_code == 401
+    ops_client.post("/api/auth/signup", json={"username": "alice", "password": "test-pass-1234"})
+    ops_client.post("/api/events/1/issue", json={})
+    rows = ops_client.get("/api/events/1/coupons", params={"user_id": "bob"}).json()  # 남의 아이디를 넣어도 무시된다
     assert len(rows) == 1 and set(rows[0]) == {"coupon_id", "issued_at"}
-    assert ops_client.get("/api/events/1/coupons", params={"user_id": "nobody"}).json() == []
 
 
 def test_summary_needs_no_token_and_reports_counts(ops_client, make_event):
     make_event(total=2)
-    ops_client.post("/api/events/1/issue", json={"user_id": "a"})
+    ops_client.post("/api/events/1/issue", json={"user_id": "a"}, headers=ADMIN)
     body = ops_client.get("/api/ops/summary/1").json()  # 토큰 없이 읽는다
     assert body["coupon"] == {"total": 2, "issued": 1, "over_issued_by": 0, "duplicate_users": 0}
     assert set(body["performance"]) == {"avg_response_ms_1m", "db_pool_in_use", "db_pool_size"}

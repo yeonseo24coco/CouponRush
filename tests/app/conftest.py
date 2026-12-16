@@ -42,6 +42,7 @@ class UTCDateTime(TypeDecorator):
 def session_factory(monkeypatch):
     from app import models
     from app.database import Base
+    import app.auth as auth
     import app.routers.admin as admin
     import app.routers.events as events
 
@@ -51,6 +52,7 @@ def session_factory(monkeypatch):
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(events, "SessionLocal", factory)
     monkeypatch.setattr(admin, "SessionLocal", factory)
+    monkeypatch.setattr(auth, "SessionLocal", factory)
     return factory
 
 

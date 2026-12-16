@@ -2,10 +2,11 @@
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
 
 from app import agent_log, zabbix_view
+from app.auth import current_username
 from app.config import settings
 from app.database import SessionLocal, engine
 from app.metrics import avg_issue_response_ms
@@ -58,7 +59,8 @@ def conversation(context_id: str):
 
 
 @coupons.get("/{event_id}/coupons", response_model=list[IssuedCouponItem])
-def my_coupons(event_id: int, user_id: str):
+def my_coupons(event_id: int, request: Request):
+    user_id = current_username(request)  # 본인 것만 볼 수 있다
     with SessionLocal() as db:
         rows = db.scalars(
             select(IssuedCoupon).where(IssuedCoupon.event_id == event_id, IssuedCoupon.user_id == user_id)
