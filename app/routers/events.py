@@ -14,8 +14,8 @@ from app.schemas import EventResponse, IssueRequest, IssueResponse
 router = APIRouter(prefix="/api/events", tags=["events"])
 
 
-def _get_event(db: Session, event_id: int, lock: bool = False) -> CouponEvent:
-    event = db.get(CouponEvent, event_id, with_for_update=lock)
+def _get_event(db: Session, event_id: int) -> CouponEvent:
+    event = db.get(CouponEvent, event_id)
     if event is None:
         raise HTTPException(404, detail="EVENT_NOT_FOUND")
     return event
@@ -30,9 +30,7 @@ def issue_coupon(event_id: int, body: IssueRequest, request: Request):
     user_id = issuing_user(request, body.user_id)
 
     with SessionLocal() as db:
-        # 이벤트 행을 잠가 같은 이벤트의 발급 요청을 직렬화한다.
-        # 중복 확인과 INSERT 사이에 다른 요청이 끼어들어 같은 사용자에게 두 번 발급되는 것을 막는다.
-        event = _get_event(db, event_id, lock=True)
+        event = _get_event(db, event_id)
 
         if datetime.now(timezone.utc) < event.open_at:
             raise HTTPException(403, detail="NOT_OPEN_YET")
