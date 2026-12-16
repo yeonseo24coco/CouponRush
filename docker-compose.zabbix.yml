@@ -45,6 +45,10 @@ services:
       PHP_TZ: Asia/Seoul
     ports:
       - "${ZABBIX_WEB_PORT:-8080}:8080"
+    # 앱 네트워크에도 붙인다. 홈페이지의 '운영 현황'이 http://zabbix-web:8080 으로 장애 목록을 읽는다.
+    networks:
+      - default
+      - app
     depends_on:
       - zabbix-server
 

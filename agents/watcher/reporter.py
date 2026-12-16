@@ -11,6 +11,7 @@ from typing import Any
 from agents.common.llm import LLM
 from agents.common.redact import clean_line
 from agents.watcher.incidents import Incident
+from agents.watcher.kst import to_kst
 from agents.watcher.prompts import QUESTION_SYSTEM, REPORT_SYSTEM, VERIFY_SYSTEM
 from agents.watcher.zabbix_mcp import LOG_TOOL_NAMES, TOOL_NAMES, TOOL_SPECS, ZabbixMCP
 
@@ -162,8 +163,8 @@ async def build_report(
             )
 
     parsed = _extract_json(final_text) or {}
-    symptoms = [str(s)[:200] for s in parsed.get("symptoms", []) if isinstance(s, str)][:8]
-    summary = str(parsed.get("summary") or final_text or "").strip()[:700]
+    symptoms = [to_kst(str(s))[:200] for s in parsed.get("symptoms", []) if isinstance(s, str)][:8]
+    summary = to_kst(str(parsed.get("summary") or final_text or "").strip())[:700]
     return {
         "incident_id": incident.key,
         "detected_at": incident.detected_at,
@@ -221,7 +222,7 @@ async def answer_question(
             reply = await llm.chat(messages, tools=TOOL_SPECS if round_number < MAX_QUESTION_TOOL_ROUNDS else None)
             messages.append(reply.message)
             if not reply.tool_calls:
-                answer = reply.content.strip()
+                answer = to_kst(reply.content.strip())
                 break
             for call in reply.tool_calls:
                 if call.parse_error:
@@ -329,6 +330,6 @@ async def narrate(llm: LLM, result: dict) -> str:
                                                         "metrics": result["metrics"]}, ensure_ascii=False)},
             ]
         )
-        return reply.content.strip()[:500]
+        return to_kst(reply.content.strip())[:500]
     except Exception:
         return ""
