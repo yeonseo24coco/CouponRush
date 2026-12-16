@@ -2,6 +2,14 @@
 
 Zabbix 모니터링 + MCP + A2A Agent 협업 숙제용 프로젝트.
 
+## 시연
+
+Agent 둘이 장애를 감지하고 고치는 과정을 실제 서버에서 돌린 기록입니다.
+
+**[캡처로 보기: 장애 발생부터 해결까지](docs/demo/README.md)**
+
+[![수정 전과 후 비교](docs/demo/08-before-after.png)](docs/demo/README.md)
+
 ## 시연용 결함
 
 이 서비스에는 시연용 결함이 있어 실제 서비스에 쓰면 안 됩니다. 설명은 [docs/intended-bug.md](docs/intended-bug.md)에 있습니다.
