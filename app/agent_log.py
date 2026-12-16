@@ -2,8 +2,26 @@
 
 import json
 import os
+import re
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+KST = timezone(timedelta(hours=9))
+_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?\s*(?:UTC|Z\b|\+00:00)")
+
+
+def to_kst(text: str) -> str:
+    """문장 안의 UTC 시각을 한국 시간으로 바꾼다."""
+
+    def replace(match: re.Match) -> str:
+        try:
+            moment = datetime.fromisoformat(f"{match[1]}T{match[2]}").replace(tzinfo=timezone.utc).astimezone(KST)
+        except ValueError:
+            return match[0]
+        clock = moment.strftime("%H:%M:%S" if match[2].count(":") == 2 else "%H:%M")
+        return f"{moment.month}월 {moment.day}일 {clock} (한국 시간)"
+
+    return _UTC_TIME.sub(replace, text)
 
 TAIL_BYTES = 2 * 1024 * 1024  # 파일 끝에서 이만큼만 읽는다
 MAX_TEXT = 600
@@ -72,13 +90,13 @@ def _readable(text: str) -> tuple[str, dict | None, str | None]:
     except (TypeError, ValueError):
         message = None
     if not isinstance(message, dict):
-        return str(text)[:MAX_TEXT], None, None
+        return to_kst(str(text))[:MAX_TEXT], None, None
     kind = message.get("type")
     body = (message.get("summary") or message.get("change_summary") or message.get("answer")
             or message.get("question") or message.get("notes") or message.get("note") or "")
     if not body and kind == "verify_result":
         body = f"판정: {message.get('verdict')}"
-    return str(body)[:MAX_TEXT] or TYPE_LABEL.get(kind, kind or ""), _data_block(message), kind
+    return to_kst(str(body))[:MAX_TEXT] or TYPE_LABEL.get(kind, kind or ""), _data_block(message), kind
 
 
 def build(entries: list[dict]) -> OrderedDict:
